@@ -9,6 +9,7 @@ using Tablier.Contract;
 using Tablier.Data;
 using Tablier.Engine.History;
 using Tablier.Games;
+using Tablier.Games.Sessions;
 
 namespace Tablier.Engine.Execution;
 
@@ -16,9 +17,12 @@ namespace Tablier.Engine.Execution;
 internal sealed partial class GameEngine<TConfiguration, TState, TView>(
     GameRules<TConfiguration, TState, TView> rules,
     IGameHistory<TState> history,
+    GameMutationGate mutationGate,
     ApplicationDbContext db,
     IHubContext<GameHub, IGameClient> hub,
     IOptions<JsonHubProtocolOptions> hubOptions,
+    GameSessions sessions,
+    TimeProvider timeProvider,
     ILogger<GameEngine<TConfiguration, TState, TView>> logger
 ) : IGameEngine
 #pragma warning restore S2436
@@ -30,15 +34,24 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
 
     private readonly JsonSerializerOptions _wireOptions = hubOptions.Value.PayloadSerializerOptions;
 
-    public bool IsConfigurationValid(JsonElement configuration)
-    {
-        var isValid = TryRead(configuration) is not null;
-        if (!isValid)
-            LogConfigurationRefusedUnreadable(logger);
-        return isValid;
-    }
+    public Task SyncMembers(Guid gameId, CancellationToken ct = default) =>
+        mutationGate.Run(
+            gameId,
+            async () =>
+            {
+                await SyncMembersCore(gameId, ct);
+                return true;
+            },
+            ct
+        );
 
-    public async Task Begin(Guid gameId, JsonElement configuration, string owner, CancellationToken ct = default)
+    public Task<MemberState?> GetMemberState(Guid gameId, string member, CancellationToken ct = default) =>
+        mutationGate.Run(gameId, () => GetMemberStateCore(gameId, member, ct), ct);
+
+    public Task<int?> Execute(Guid gameId, string member, string action, CancellationToken ct = default) =>
+        mutationGate.Run(gameId, () => ExecuteCore(gameId, member, action, ct), ct);
+
+    private async Task Begin(Guid gameId, JsonElement configuration, string owner, CancellationToken ct = default)
     {
         var read = TryRead(configuration);
         if (read is null)
@@ -53,7 +66,7 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
         await history.Begin(gameId, initial, ct);
     }
 
-    public async Task SyncMembers(Guid gameId, CancellationToken ct = default)
+    private async Task SyncMembersCore(Guid gameId, CancellationToken ct = default)
     {
         var conflicts = 0;
         while (conflicts < MaxAttempts)
@@ -90,9 +103,9 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
         LogSyncAbandoned(logger, gameId, MaxAttempts);
     }
 
-    public async Task<MemberState?> GetMemberState(Guid gameId, string member, CancellationToken ct = default)
+    private async Task<MemberState?> GetMemberStateCore(Guid gameId, string member, CancellationToken ct = default)
     {
-        await SyncMembers(gameId, ct);
+        await SyncMembersCore(gameId, ct);
 
         var stored = await LoadRequiredHistory(gameId, ct);
 
@@ -110,7 +123,7 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
         return new MemberState(stored.Version, view, actions);
     }
 
-    public async Task<int?> Execute(Guid gameId, string member, string action, CancellationToken ct = default)
+    private async Task<int?> ExecuteCore(Guid gameId, string member, string action, CancellationToken ct = default)
     {
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
