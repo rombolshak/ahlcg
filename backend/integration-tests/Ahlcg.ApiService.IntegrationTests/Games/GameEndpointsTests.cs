@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
 using Microsoft.AspNetCore.SignalR.Client;
@@ -210,7 +209,7 @@ public class GameEndpointsTests(AppFixture fixture)
         var cookies = new CookieContainer();
         using var owner = fixture.CreateClient(cookies);
         await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
-        var gameId = await HubTestSupport.CreateGameAsync(owner);
+        var gameId = await HubTestSupport.CreateGame(owner);
         var count = await owner.PutAsJsonAsync(
             $"/games/{gameId}/membersCount",
             new GameEndpoints.SetMembersCountRequest(2)
@@ -224,7 +223,7 @@ public class GameEndpointsTests(AppFixture fixture)
                 invite.TrySetResult(code);
         });
         await connection.StartAsync();
-        var code = await HubTestSupport.WithTimeoutAsync(invite.Task);
+        var code = await HubTestSupport.AwaitWithTimeout(invite.Task);
         await using var db = fixture.CreateDbContext();
         await db
             .Games.Where(g => g.Id == gameId)
@@ -491,7 +490,7 @@ public class GameEndpointsTests(AppFixture fixture)
         return await client.SendAsync(request);
     }
 
-    private static JsonElement ParseConfig(string json) => JsonDocument.Parse(json).RootElement.Clone();
+    private static JsonElement ParseConfig(string json) => JsonElement.Parse(json);
 
     private static async Task<HttpResponseMessage> PostGameAsync(
         HttpClient client,

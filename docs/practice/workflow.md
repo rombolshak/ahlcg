@@ -13,7 +13,7 @@ Agents get a Git Bash tool as well, which means `sed`, `awk`, and heredocs techn
 
 ## Prerequisites
 
-Use .NET SDK 10.x, Node.js 26 with npm (the CI version), and a running Docker or Podman container runtime. The checked-in Angular CLI dependency accepts Node `^22.22.3`, `^24.15.0` or `>=26.0.0`; use the CI version for reproducible results. Backend integration tests and E2E also start AppHost containers. See [testing.md](testing.md).
+Use the stable .NET SDK selected by the root `global.json` (11.0.100 with patch roll-forward), Node.js 26 with npm (the CI version), and a running Docker or Podman container runtime. The checked-in Angular CLI dependency accepts Node `^22.22.3`, `^24.15.0` or `>=26.0.0`; use the CI version for reproducible results. Backend integration tests and E2E also start AppHost containers. See [testing.md](testing.md).
 
 From the repository root, prepare a clone with PowerShell:
 
@@ -176,9 +176,9 @@ Commit subjects and PR titles use `area: what changed`, lowercase imperative wor
 
 `.github/workflows/ci.yml` runs on push and PR to `main`. `dorny/paths-filter` decides what runs:
 
-- **backend** ← `backend/**`, `.github/workflows/backend.yml`
+- **backend** ← `backend/**`, `global.json`, `.github/workflows/backend.yml`
 - **frontend** ← `frontend/src/**`, `frontend/*.json`, `.github/workflows/frontend.yml`
-- **e2e** ← `backend/**`, `frontend/**`, `e2e/**`, `.github/workflows/e2e.yml`
+- **e2e** ← `backend/**`, `frontend/**`, `e2e/**`, `global.json`, `.github/workflows/e2e.yml`
 - **chromatic** ← `frontend/src/**`, `frontend/public/assets/fonts/**`
 - **i18n** ← `frontend/src/**/i18n/**`, `frontend/i18n-languages.json`, `frontend/scripts/i18n-langs.mjs`
 
@@ -188,13 +188,13 @@ It calls the reusable `backend.yml` / `frontend.yml` / `e2e.yml`, then a `covera
 
 **The only required check is `ci-passed`** (plus Chromatic's `UI Tests`, below). A job a filter skips reports as passed, but a check that never runs blocks a merge forever, so the path-filtered jobs cannot be required themselves. `ci-passed` runs on `always()` and fails if any job it needs failed or was cancelled. A new job goes into its `needs`, or its failures will not block a merge.
 
-**backend.yml** — .NET 10, installs `dotnet-reportgenerator-globaltool`, `dotnet-coverage`, `dotnet-sonarscanner`, and the Aspire CLI (then `aspire certs trust`, so the integration tests can serve HTTPS), wraps restore/build/test in a Sonar session (`rombolshak_ahlcg_backend`), collects coverage across the whole process tree with `dotnet-coverage`, generates `coveragereport/` (HTML + Cobertura + SonarQube, excluding generated code and migrations), uploads `Cobertura.xml` to Coveralls.
+**backend.yml** — uses the .NET 11 SDK selected by the root `global.json`, installs `dotnet-reportgenerator-globaltool`, `dotnet-coverage`, `dotnet-sonarscanner`, and the Aspire CLI (then `aspire certs trust`, so the integration tests can serve HTTPS), wraps restore/build/test in a Sonar session (`rombolshak_ahlcg_backend`), collects coverage across the whole process tree with `dotnet-coverage`, generates `coveragereport/` (HTML + Cobertura + SonarQube, excluding generated code and migrations), uploads `Cobertura.xml` to Coveralls.
 
 Generated code has to be excluded in **two** places or the exclusion backfires. Filtering migrations out of the coverage report alone leaves Sonar analysing the source files with no coverage data for them, which it reads as zero — so the Sonar session also passes `sonar.coverage.exclusions` and `sonar.cpd.exclusions` for `**/Migrations/**`. Quality rules still apply to them, which matters because the one hand-written part of a migration is a `migrationBuilder.Sql(...)` backfill; if a finding there is ever genuinely unfixable, widen it to `sonar.exclusions` rather than suppressing rule by rule.
 
 **frontend.yml** — Node 26 with npm cache, `npm ci`, `npm run ci:all`, then Playwright's system dependencies (`npx playwright install-deps chromium`) and `npm run test:component` (the F1 tier; `test:component` downloads the browser itself), Coveralls, then a SonarQube scan using `frontend/sonar-project.properties` (project key `rombolshak_ahlcg`).
 
-**e2e.yml** — .NET 10 and Node, installs the Aspire CLI and runs `aspire certs trust` (same reason as `backend.yml`: `apiservice` binds its `https` launch profile even though the suite itself talks HTTP), `npm ci` and `npx playwright install chromium` in `e2e/`, then `npm test`. No Coveralls step and no Sonar step — this tier does not collect coverage (see [testing.md](testing.md)). Uploads the Playwright HTML report as an artifact on failure.
+**e2e.yml** — uses the .NET 11 SDK selected by the root `global.json` and Node, installs the Aspire CLI and runs `aspire certs trust` (same reason as `backend.yml`: `apiservice` binds its `https` launch profile even though the suite itself talks HTTP), `npm ci` and `npx playwright install chromium` in `e2e/`, then `npm test`. No Coveralls step and no Sonar step — this tier does not collect coverage (see [testing.md](testing.md)). Uploads the Playwright HTML report as an artifact on failure.
 
 **Sonar** blocks a merge through the jobs, not through its own check: both scans set `sonar.qualitygate.wait=true`, so a failed quality gate fails the scan step and with it the `backend` or `frontend` job.
 

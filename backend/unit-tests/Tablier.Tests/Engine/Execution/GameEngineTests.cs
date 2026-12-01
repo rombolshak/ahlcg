@@ -227,7 +227,7 @@ public class GameEngineTests
     public async Task Create_InvalidConfiguration_ReturnsReasonWithoutWriting(string? json, bool missing)
     {
         var run = CreateRun(loads: [Open], appends: []);
-        var configuration = json is null ? default : System.Text.Json.JsonDocument.Parse(json).RootElement.Clone();
+        var configuration = json is null ? default : System.Text.Json.JsonElement.Parse(json);
 
         var result = await run.Engine.Create(Member, "key", configuration);
 
@@ -239,7 +239,7 @@ public class GameEngineTests
     public async Task Create_ValidConfiguration_PersistsOwnerAndBeginsHistory()
     {
         var run = CreateRun(loads: [Open], appends: []);
-        var configuration = System.Text.Json.JsonDocument.Parse("{}").RootElement.Clone();
+        var configuration = System.Text.Json.JsonElement.Parse("{}");
 
         var result = await run.Engine.Create(Member, "key", configuration);
 
@@ -469,8 +469,8 @@ public class GameEngineTests
                 member => member,
                 IReadOnlySet<string> (_) =>
                     state.IsOpen
-                        ? new HashSet<string>(StringComparer.Ordinal) { Increment, Close }
-                        : new HashSet<string>(StringComparer.Ordinal),
+                        ? (HashSet<string>)[with(StringComparer.Ordinal), Increment, Close]
+                        : (HashSet<string>)[with(StringComparer.Ordinal)],
                 StringComparer.Ordinal
             );
 

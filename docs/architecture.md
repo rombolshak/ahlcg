@@ -36,7 +36,7 @@ Aspire injects `services__apiservice__http__0` into the frontend process. `front
 
 | Frontend | | Backend | |
 | --- | --- | --- | --- |
-| Angular | 22.2.x (zoneless, standalone) | .NET | 10.0 |
+| Angular | 22.2.x (zoneless, standalone) | .NET | 11.0 |
 | State | `@ngrx/signals` | Web | ASP.NET Core Minimal APIs |
 | Validation | arktype | Auth | ASP.NET Identity, cookie sessions |
 | Patching | `rfc6902` + `immer` | ORM | EF Core 10.0 + Npgsql |

@@ -32,12 +32,12 @@ jobs:
           predicate-quantifier: 'every'
           filters: |
             backend:
-              - '{backend/**,.github/workflows/backend.yml}'
+              - '{backend/**,global.json,.github/workflows/backend.yml}'
             frontend:
               - '{frontend/src/**,frontend/*.json,.github/workflows/frontend.yml}'
               - '!frontend/src/**/i18n/!(en.json)'
             e2e:
-              - '{backend/**,frontend/**,e2e/**,.github/workflows/e2e.yml}'
+              - '{backend/**,frontend/**,e2e/**,global.json,.github/workflows/e2e.yml}'
               - '!frontend/src/**/i18n/!(en.json)'
             chromatic:
               - '{frontend/src/**,frontend/public/assets/fonts/**}'

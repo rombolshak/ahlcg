@@ -22,7 +22,7 @@ jobs:
       - name: Setup .NET
         uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 10
+          global-json-file: global.json
       - name: Install coverage tool
         run: dotnet tool install --global dotnet-reportgenerator-globaltool
       # dotnet-coverage, not coverlet: the integration tests run the API in a process DCP
