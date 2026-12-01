@@ -216,8 +216,18 @@ public static partial class GameEndpoints
             return TypedResults.Unauthorized();
 
         var result = await engine.Create(user.Id, idempotencyKey, request.Configuration, ct);
-        if (result is CreateGameResult.InvalidConfiguration invalid)
-            return TypedResults.ValidationProblem(
+        return result switch
+        {
+            CreateGameResult.Created created => TypedResults.Ok(
+                new GameDto(
+                    created.Game.Id,
+                    created.Game.CreatedAt,
+                    created.Game.LastPlayedAt,
+                    created.Game.CompletedAt,
+                    created.Game.Configuration.RootElement.Clone()
+                )
+            ),
+            CreateGameResult.InvalidConfiguration invalid => TypedResults.ValidationProblem(
                 new Dictionary<string, string[]>
                 {
                     [nameof(CreateGameRequest.Configuration)] =
@@ -225,18 +235,9 @@ public static partial class GameEndpoints
                         invalid.IsMissing ? "ConfigurationRequired" : "ConfigurationUnreadable",
                     ],
                 }
-            );
-
-        var game = ((CreateGameResult.Created)result).Game;
-        return TypedResults.Ok(
-            new GameDto(
-                game.Id,
-                game.CreatedAt,
-                game.LastPlayedAt,
-                game.CompletedAt,
-                game.Configuration.RootElement.Clone()
-            )
-        );
+            ),
+            null => throw new InvalidOperationException("Unknown create result."),
+        };
     }
 
     internal static async Task<Results<Ok<GameDto>, ProblemHttpResult, UnauthorizedHttpResult>> JoinGame(
@@ -263,7 +264,7 @@ public static partial class GameEndpoints
                 extensions: new Dictionary<string, object?> { ["code"] = "GameFull" },
                 statusCode: StatusCodes.Status409Conflict
             ),
-            _ => throw new InvalidOperationException("Unknown join result."),
+            null => throw new InvalidOperationException("Unknown join result."),
         };
     }
 

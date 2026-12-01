@@ -45,7 +45,7 @@ public class GameMembershipTests(AppFixture fixture)
 
         var result = await run.Engine.Join(run.Joiner, run.Code);
 
-        Assert.IsType<JoinGameResult.Joined>(result);
+        Assert.IsType<JoinGameResult.Joined>(result.Value);
         Assert.Equal(attemptsBeforeJoin + 2, run.Failure.CommitAttempts);
         await using var reader = fixture.CreateDbContext();
         Assert.Single(
@@ -72,7 +72,7 @@ public class GameMembershipTests(AppFixture fixture)
 
         var result = await run.Engine.Join(run.Joiner, run.Code);
 
-        Assert.IsType<JoinGameResult.GameFull>(result);
+        Assert.IsType<JoinGameResult.GameFull>(result.Value);
         await using var reader = fixture.CreateDbContext();
         Assert.False(
             await reader.GameMembers.AnyAsync(member => member.GameId == run.GameId && member.UserId == run.Joiner)
@@ -116,9 +116,8 @@ public class GameMembershipTests(AppFixture fixture)
             TimeProvider.System,
             NullLogger<GameEngine<FixtureConfiguration, FixtureState, FixtureView>>.Instance
         );
-        var created = Assert.IsType<CreateGameResult.Created>(
-            await engine.Create(owner, Guid.NewGuid().ToString(), JsonElement.Parse("{}"))
-        );
+        var result = await engine.Create(owner, Guid.NewGuid().ToString(), JsonElement.Parse("{}"));
+        var created = Assert.IsType<CreateGameResult.Created>(result.Value);
         created.Game.IntendedPlayersCount = 2;
         await db.SaveChangesAsync();
         sessions.Join(created.Game.Id, owner, "connection", DateTimeOffset.UtcNow);
