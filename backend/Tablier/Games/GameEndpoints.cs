@@ -236,7 +236,6 @@ public static partial class GameEndpoints
                     ],
                 }
             ),
-            null => throw new InvalidOperationException("Unknown create result."),
         };
     }
 
@@ -264,7 +263,6 @@ public static partial class GameEndpoints
                 extensions: new Dictionary<string, object?> { ["code"] = "GameFull" },
                 statusCode: StatusCodes.Status409Conflict
             ),
-            null => throw new InvalidOperationException("Unknown join result."),
         };
     }
 
