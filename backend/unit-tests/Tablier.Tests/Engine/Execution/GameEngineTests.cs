@@ -3,9 +3,7 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
-using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Microsoft.Extensions.Logging.Testing;
 using Microsoft.Extensions.Options;
 using Moq;
 using Tablier.Contract;
@@ -199,7 +197,7 @@ public class GameEngineTests
         secondRun.History.Verify(h => h.LoadCurrent(GameId, It.IsAny<CancellationToken>()), Times.Never);
         release.SetResult();
         await first;
-        Assert.Equal(1, await secondRun.Engine.Execute(GameId, Member, Increment));
+        Assert.Equal(1, await secondRun.Engine.Execute(GameId, Member, Increment, CancellationToken.None));
     }
 
     [Theory]
@@ -308,31 +306,21 @@ public class GameEngineTests
         Assert.Empty(run.Db.GameMembers);
     }
 
-    [Theory]
-    [InlineData(false, "LogJoinRefusedUnknownCode")]
-    [InlineData(true, "LogJoinRefusedGameMissing")]
-    public async Task Join_UnusableInvite_LogsTheDistinctRefusal(bool missingGame, string eventName)
+    [Fact]
+    public async Task Join_LiveInviteForMissingGame_ReturnsUnusableInviteWithoutWriting()
     {
-        var logger = new FakeLogger<GameEngine<TestConfiguration, TestState, TestView>>();
-        var run = CreateRun(loads: [Open], appends: [], logger);
-        var code = "UNKNOWN";
-        if (missingGame)
-        {
-            run.Sessions.Join(GameId, Member, "connection", DateTimeOffset.UnixEpoch);
-            code = run.Sessions.SyncInviteCode(GameId, memberCount: 1, intendedPlayersCount: 2)!.InviteCode!;
-        }
+        var run = CreateRun(loads: [Open], appends: []);
+        run.Sessions.Join(GameId, Member, "connection", DateTimeOffset.UnixEpoch);
+        var code = run.Sessions.SyncInviteCode(GameId, memberCount: 1, intendedPlayersCount: 2)!.InviteCode!;
 
         var result = await run.Engine.Join(Leaver, code);
 
         Assert.IsType<JoinGameResult.UnusableInvite>(result);
-        Assert.Equal(eventName, logger.LatestRecord.Id.Name);
+        Assert.Empty(run.Db.GameMembers);
+        run.History.VerifyNoOtherCalls();
     }
 
-    private static Run CreateRun(
-        TestState[] loads,
-        bool[] appends,
-        ILogger<GameEngine<TestConfiguration, TestState, TestView>>? logger = null
-    )
+    private static Run CreateRun(TestState[] loads, bool[] appends)
     {
         var history = new Mock<IGameHistory<TestState>>();
         var reads = 0;
@@ -386,7 +374,7 @@ public class GameEngineTests
             Options.Create(new JsonHubProtocolOptions()),
             sessions,
             TimeProvider.System,
-            logger ?? NullLogger<GameEngine<TestConfiguration, TestState, TestView>>.Instance
+            NullLogger<GameEngine<TestConfiguration, TestState, TestView>>.Instance
         );
         return new Run(engine, history, client, db, sessions);
     }

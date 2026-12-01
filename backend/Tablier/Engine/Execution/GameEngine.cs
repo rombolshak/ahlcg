@@ -28,21 +28,13 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
     where TState : ISchemaVersioned
 {
     private const int MaxAttempts = 3;
-    private static readonly Dictionary<Guid, MutationGate> _mutationGates = [];
-    private static readonly Lock _mutationGatesLock = new();
-
-    private sealed class MutationGate
-    {
-        public SemaphoreSlim Semaphore { get; } = new(1, 1);
-        public int Users { get; set; }
-    }
 
     private readonly record struct MembershipChange(string Member, bool Joined);
 
     private readonly JsonSerializerOptions _wireOptions = hubOptions.Value.PayloadSerializerOptions;
 
     public Task SyncMembers(Guid gameId, CancellationToken ct = default) =>
-        RunMutation(
+        GameMutationGate.Run(
             gameId,
             async () =>
             {
@@ -53,48 +45,10 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
         );
 
     public Task<MemberState?> GetMemberState(Guid gameId, string member, CancellationToken ct = default) =>
-        RunMutation(gameId, () => GetMemberStateCore(gameId, member, ct), ct);
+        GameMutationGate.Run(gameId, () => GetMemberStateCore(gameId, member, ct), ct);
 
     public Task<int?> Execute(Guid gameId, string member, string action, CancellationToken ct = default) =>
-        RunMutation(gameId, () => ExecuteCore(gameId, member, action, ct), ct);
-
-    private static async Task<TResult> RunMutation<TResult>(
-        Guid gameId,
-        Func<Task<TResult>> operation,
-        CancellationToken ct = default
-    )
-    {
-        MutationGate gate;
-        lock (_mutationGatesLock)
-        {
-            if (!_mutationGates.TryGetValue(gameId, out gate!))
-            {
-                gate = new MutationGate();
-                _mutationGates.Add(gameId, gate);
-            }
-            gate.Users++;
-        }
-        var entered = false;
-        try
-        {
-            await gate.Semaphore.WaitAsync(ct);
-            entered = true;
-            return await operation();
-        }
-        finally
-        {
-            lock (_mutationGatesLock)
-            {
-                if (entered)
-                    gate.Semaphore.Release();
-                if (--gate.Users == 0)
-                {
-                    _mutationGates.Remove(gameId);
-                    gate.Semaphore.Dispose();
-                }
-            }
-        }
-    }
+        GameMutationGate.Run(gameId, () => ExecuteCore(gameId, member, action, ct), ct);
 
     private async Task Begin(Guid gameId, JsonElement configuration, string owner, CancellationToken ct = default)
     {

@@ -7,7 +7,9 @@ using Tablier.Games;
 
 namespace Tablier.Engine.Execution;
 
+#pragma warning disable S2436
 internal sealed partial class GameEngine<TConfiguration, TState, TView>
+#pragma warning restore S2436
 {
     public async Task<CreateGameResult> Create(
         string owner,
@@ -40,7 +42,7 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
         };
         game.Members.Add(member);
         game = await SaveOrFindReplayed(game, member, ct);
-        await RunMutation(
+        await GameMutationGate.Run(
             game.Id,
             async () =>
             {
@@ -69,7 +71,7 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
             return new JoinGameResult.UnusableInvite();
         }
 
-        return await RunMutation(gameId.Value, () => JoinCore(gameId.Value, normalizedCode!, member, ct), ct);
+        return await GameMutationGate.Run(gameId.Value, () => JoinCore(gameId.Value, normalizedCode!, member, ct), ct);
     }
 
     private async Task<JoinGameResult> JoinCore(Guid gameId, string code, string member, CancellationToken ct = default)

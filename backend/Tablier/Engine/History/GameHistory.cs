@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Json.Patch;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Storage;
 using Npgsql;
 using Tablier.Contract;
 using Tablier.Data;
@@ -113,9 +114,7 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
             .Database.CreateExecutionStrategy()
             .ExecuteAsync(async () =>
             {
-                await using var transaction = db.Database.CurrentTransaction is null
-                    ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
-                    : null;
+                await using var transaction = await BeginTransactionIfNeeded(ct);
                 var snapshot = await db
                     .GameSnapshots.AsNoTracking()
                     .Where(s => s.GameId == gameId)
@@ -161,9 +160,7 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
             .Database.CreateExecutionStrategy()
             .ExecuteAsync(async () =>
             {
-                await using var transaction = db.Database.CurrentTransaction is null
-                    ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
-                    : null;
+                await using var transaction = await BeginTransactionIfNeeded(ct);
                 return await ReadHistoryAt(gameId, version, knownHead: null, ct);
             });
         var storedState = Reconstruct(gameId, history);
@@ -200,9 +197,7 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
             .Database.CreateExecutionStrategy()
             .ExecuteAsync(async () =>
             {
-                await using var transaction = db.Database.CurrentTransaction is null
-                    ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
-                    : null;
+                await using var transaction = await BeginTransactionIfNeeded(ct);
                 await CheckRewind(gameId, expectedVersion, targetVersion, ct);
                 var previouslyTracked = GetTrackedEntities();
                 var storedState = await WriteRewind(gameId, expectedVersion, targetVersion, ct);
@@ -293,6 +288,11 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
         }
     }
 
+    private async Task<IDbContextTransaction?> BeginTransactionIfNeeded(CancellationToken ct = default) =>
+        db.Database.CurrentTransaction is null
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
+            : null;
+
     private async Task<LiveHistory> ReadLiveHistory(
         Guid gameId,
         int version,
@@ -312,9 +312,7 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
             .Database.CreateExecutionStrategy()
             .ExecuteAsync(async () =>
             {
-                await using var transaction = db.Database.CurrentTransaction is null
-                    ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
-                    : null;
+                await using var transaction = await BeginTransactionIfNeeded(ct);
                 var liveHistory = await LiveHistory.Read(db.Database, gameId, head: version, ct);
                 if (liveHistory.IsValid)
                     return liveHistory;
@@ -459,9 +457,7 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
         CancellationToken ct = default
     )
     {
-        await using var transaction = db.Database.CurrentTransaction is null
-            ? await db.Database.BeginTransactionAsync(IsolationLevel.RepeatableRead, ct)
-            : null;
+        await using var transaction = await BeginTransactionIfNeeded(ct);
         var head = (await FindHistoryVersions(gameId, ct)).Head;
         if (head != 0)
             return (Stored: null, head);
