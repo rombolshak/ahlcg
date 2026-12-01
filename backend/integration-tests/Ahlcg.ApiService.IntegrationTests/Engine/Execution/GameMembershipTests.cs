@@ -108,6 +108,7 @@ public class GameMembershipTests(AppFixture fixture)
                 new FixtureViewProjector()
             ),
             new GameHistory<FixtureState>(db, NullLogger<GameHistory<FixtureState>>.Instance),
+            new GameMutationGate(),
             db,
             provider.GetRequiredService<IHubContext<GameHub, IGameClient>>(),
             Options.Create(new JsonHubProtocolOptions()),

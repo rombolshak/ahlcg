@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Moq;
@@ -173,8 +174,9 @@ public class GameEngineTests
     [Fact]
     public async Task Execute_CancelledWaiter_DoesNotReleaseAnotherOperationGate()
     {
-        var firstRun = CreateRun(loads: [Open], appends: [true]);
-        var secondRun = CreateRun(loads: [Open], appends: [true]);
+        var mutationGate = new GameMutationGate();
+        var firstRun = CreateRun(loads: [Open], appends: [true], mutationGate);
+        var secondRun = CreateRun(loads: [Open], appends: [true], mutationGate);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         firstRun
@@ -320,7 +322,47 @@ public class GameEngineTests
         run.History.VerifyNoOtherCalls();
     }
 
-    private static Run CreateRun(TestState[] loads, bool[] appends)
+    [Fact]
+    public async Task AddTablier_SeparateScopesAndProviders_SharesGateOnlyWithinApplication()
+    {
+        await using var firstProvider = CreateApplicationProvider();
+        await using var secondProvider = CreateApplicationProvider();
+        await using var firstScope = firstProvider.CreateAsyncScope();
+        await using var secondScope = firstProvider.CreateAsyncScope();
+        await using var independentScope = secondProvider.CreateAsyncScope();
+
+        var firstGate = firstScope.ServiceProvider.GetRequiredService<GameMutationGate>();
+        var secondGate = secondScope.ServiceProvider.GetRequiredService<GameMutationGate>();
+        var independentGate = independentScope.ServiceProvider.GetRequiredService<GameMutationGate>();
+
+        Assert.Same(firstGate, secondGate);
+        Assert.NotSame(firstGate, independentGate);
+        Assert.NotSame(
+            firstScope.ServiceProvider.GetRequiredService<IGameEngine>(),
+            secondScope.ServiceProvider.GetRequiredService<IGameEngine>()
+        );
+        Assert.NotSame(
+            firstScope.ServiceProvider.GetRequiredService<ApplicationDbContext>(),
+            secondScope.ServiceProvider.GetRequiredService<ApplicationDbContext>()
+        );
+    }
+
+    private static ServiceProvider CreateApplicationProvider()
+    {
+        var builder = Host.CreateApplicationBuilder();
+        builder.Configuration["ConnectionStrings:ahlcg"] = "Host=localhost;Database=test;Username=test;Password=test";
+        builder.Configuration["ConnectionStrings:cache"] = "localhost:6379";
+        builder.AddTablier("ahlcg", "cache");
+        var rules = new TestRules();
+        builder
+            .Services.AddSingleton<IGameConfigurator<TestConfiguration, TestState>>(rules)
+            .AddSingleton<IGameStateProcessor<TestState>>(rules)
+            .AddSingleton<IGameViewProjector<TestState, TestView>>(rules)
+            .AddGameEngine<TestConfiguration, TestState, TestView>();
+        return builder.Services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
+    }
+
+    private static Run CreateRun(TestState[] loads, bool[] appends, GameMutationGate? mutationGate = null)
     {
         var history = new Mock<IGameHistory<TestState>>();
         var reads = 0;
@@ -369,6 +411,7 @@ public class GameEngineTests
         var engine = new GameEngine<TestConfiguration, TestState, TestView>(
             new GameRules<TestConfiguration, TestState, TestView>(rules, rules, rules),
             history.Object,
+            mutationGate ?? new GameMutationGate(),
             db,
             hub.Object,
             Options.Create(new JsonHubProtocolOptions()),

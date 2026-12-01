@@ -17,6 +17,7 @@ namespace Tablier.Engine.Execution;
 internal sealed partial class GameEngine<TConfiguration, TState, TView>(
     GameRules<TConfiguration, TState, TView> rules,
     IGameHistory<TState> history,
+    GameMutationGate mutationGate,
     ApplicationDbContext db,
     IHubContext<GameHub, IGameClient> hub,
     IOptions<JsonHubProtocolOptions> hubOptions,
@@ -34,7 +35,7 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
     private readonly JsonSerializerOptions _wireOptions = hubOptions.Value.PayloadSerializerOptions;
 
     public Task SyncMembers(Guid gameId, CancellationToken ct = default) =>
-        GameMutationGate.Run(
+        mutationGate.Run(
             gameId,
             async () =>
             {
@@ -45,10 +46,10 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
         );
 
     public Task<MemberState?> GetMemberState(Guid gameId, string member, CancellationToken ct = default) =>
-        GameMutationGate.Run(gameId, () => GetMemberStateCore(gameId, member, ct), ct);
+        mutationGate.Run(gameId, () => GetMemberStateCore(gameId, member, ct), ct);
 
     public Task<int?> Execute(Guid gameId, string member, string action, CancellationToken ct = default) =>
-        GameMutationGate.Run(gameId, () => ExecuteCore(gameId, member, action, ct), ct);
+        mutationGate.Run(gameId, () => ExecuteCore(gameId, member, action, ct), ct);
 
     private async Task Begin(Guid gameId, JsonElement configuration, string owner, CancellationToken ct = default)
     {

@@ -1,9 +1,9 @@
 namespace Tablier.Engine.Execution;
 
-internal static class GameMutationGate
+internal sealed class GameMutationGate
 {
-    private static readonly Dictionary<Guid, MutationGate> _mutationGates = [];
-    private static readonly Lock _mutationGatesLock = new();
+    private readonly Dictionary<Guid, MutationGate> _mutationGates = [];
+    private readonly Lock _mutationGatesLock = new();
 
     private sealed class MutationGate
     {
@@ -11,7 +11,7 @@ internal static class GameMutationGate
         public int Users { get; set; }
     }
 
-    internal static async Task<TResult> Run<TResult>(
+    internal async Task<TResult> Run<TResult>(
         Guid gameId,
         Func<Task<TResult>> operation,
         CancellationToken ct = default

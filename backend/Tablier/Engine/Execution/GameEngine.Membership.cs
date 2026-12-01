@@ -42,7 +42,7 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
         };
         game.Members.Add(member);
         game = await SaveOrFindReplayed(game, member, ct);
-        await GameMutationGate.Run(
+        await mutationGate.Run(
             game.Id,
             async () =>
             {
@@ -71,7 +71,7 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
             return new JoinGameResult.UnusableInvite();
         }
 
-        return await GameMutationGate.Run(gameId.Value, () => JoinCore(gameId.Value, normalizedCode!, member, ct), ct);
+        return await mutationGate.Run(gameId.Value, () => JoinCore(gameId.Value, normalizedCode!, member, ct), ct);
     }
 
     private async Task<JoinGameResult> JoinCore(Guid gameId, string code, string member, CancellationToken ct = default)
