@@ -28,7 +28,7 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
         var gameId = await HubTestSupport.CreateGame(client);
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}");
         await connection.StartAsync();
@@ -50,7 +50,7 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
         var gameId = await HubTestSupport.CreateGame(client);
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}");
         await connection.StartAsync();
@@ -73,11 +73,11 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         var ownerCookies = new CookieContainer();
         using var owner = fixture.CreateClient(ownerCookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await HubTestSupport.CreateGame(owner);
         var outsiderCookies = new CookieContainer();
         using var outsider = fixture.CreateClient(outsiderCookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, outsider);
+        await HubTestSupport.LoginAnonymously(fixture, outsider);
         await using var connection = HubTestSupport.BuildConnection(fixture, outsiderCookies, $"gameId={gameId}");
         var exited = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         connection.On<string>(nameof(IGameClient.Exit), reason => exited.TrySetResult(reason));
@@ -316,7 +316,7 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         var ownerCookies = new CookieContainer();
         using var owner = fixture.CreateClient(ownerCookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await HubTestSupport.CreateGame(owner);
         var membersCount = await owner.PutAsJsonAsync(
             $"/games/{gameId}/membersCount",
@@ -333,7 +333,7 @@ public class GameStepLoopTests(AppFixture fixture)
 
         var joinerCookies = new CookieContainer();
         using var joiner = fixture.CreateClient(joinerCookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, joiner);
+        await HubTestSupport.LoginAnonymously(fixture, joiner);
         var join = await joiner.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(code));
         join.EnsureSuccessStatusCode();
 
@@ -350,7 +350,7 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        var userId = await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        var userId = await HubTestSupport.LoginAnonymously(fixture, client);
         var gameId = await HubTestSupport.CreateGame(client);
         return await GameRun.ConnectAsync(fixture, cookies, gameId, userId);
     }
@@ -359,8 +359,8 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        var userId = await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
-        await HubTestSupport.AddMembershipAsync(fixture, owner.GameId, userId);
+        var userId = await HubTestSupport.LoginAnonymously(fixture, client);
+        await HubTestSupport.AddMembership(fixture, owner.GameId, userId);
         return await GameRun.ConnectAsync(fixture, cookies, owner.GameId, userId);
     }
 

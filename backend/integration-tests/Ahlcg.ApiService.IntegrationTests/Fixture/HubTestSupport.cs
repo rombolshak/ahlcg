@@ -47,7 +47,7 @@ internal static class HubTestSupport
         return dto.Id;
     }
 
-    public static async Task AddMembershipAsync(AppFixtureBase fixture, Guid gameId, string userId)
+    public static async Task AddMembership(AppFixtureBase fixture, Guid gameId, string userId)
     {
         await using var db = fixture.CreateDbContext();
         var now = DateTimeOffset.UtcNow;
@@ -65,7 +65,7 @@ internal static class HubTestSupport
 
     public static Task<T> AwaitWithTimeout<T>(Task<T> task) => task.WaitAsync(TimeSpan.FromSeconds(15));
 
-    public static async Task<string> LoginAnonymouslyAsync(AppFixtureBase fixture, HttpClient client)
+    public static async Task<string> LoginAnonymously(AppFixtureBase fixture, HttpClient client)
     {
         await using var before = fixture.CreateDbContext();
         var beforeIds = await before.Users.Select(u => u.Id).ToListAsync();

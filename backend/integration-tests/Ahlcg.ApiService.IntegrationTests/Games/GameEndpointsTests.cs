@@ -30,7 +30,7 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task PostGames_WithoutIdempotencyKeyHeader_ReturnsBadRequest()
     {
         using var client = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
 
         using var request = new HttpRequestMessage(HttpMethod.Post, "/games")
         {
@@ -48,7 +48,7 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task PostGames_Authenticated_CreatesGameOwnedByCaller()
     {
         using var client = fixture.CreateClient();
-        var userId = await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        var userId = await HubTestSupport.LoginAnonymously(fixture, client);
 
         var response = await PostGameAsync(client, $"owner-{Guid.NewGuid()}", """{"foo":"bar"}""");
         response.EnsureSuccessStatusCode();
@@ -66,7 +66,7 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task PostGames_SameKeyTwiceSameUser_ReturnsSameGameAndCreatesOneRow()
     {
         using var client = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
         var key = $"same-user-{Guid.NewGuid()}";
 
         var first = await PostGameAsync(client, key, """{"a":1}""");
@@ -92,7 +92,7 @@ public class GameEndpointsTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
         var key = $"advanced-replay-{Guid.NewGuid()}";
         var first = await PostGameAsync(client, key, "{}");
         first.EnsureSuccessStatusCode();
@@ -122,8 +122,8 @@ public class GameEndpointsTests(AppFixture fixture)
     {
         using var clientA = fixture.CreateClient();
         using var clientB = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, clientA);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, clientB);
+        await HubTestSupport.LoginAnonymously(fixture, clientA);
+        await HubTestSupport.LoginAnonymously(fixture, clientB);
         var key = $"shared-{Guid.NewGuid()}";
 
         var responseA = await PostGameAsync(clientA, key, """{"a":1}""");
@@ -145,7 +145,7 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task PostGames_Authenticated_ReturnsConfigurationUnchanged()
     {
         using var client = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
         const string json = """{"nested":{"array":[1,2,3]},"value":"hello"}""";
 
         var response = await PostGameAsync(client, $"config-{Guid.NewGuid()}", json);
@@ -160,7 +160,7 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task PostGames_Authenticated_BeginsHistoryAtVersionZero()
     {
         using var client = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
 
         var response = await PostGameAsync(client, $"history-{Guid.NewGuid()}", "{}");
         response.EnsureSuccessStatusCode();
@@ -175,7 +175,7 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task PostGames_SameKeyTwice_KeepsExactlyOneSnapshot()
     {
         using var client = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
         var key = $"history-replay-{Guid.NewGuid()}";
 
         var first = await PostGameAsync(client, key, "{}");
@@ -193,7 +193,7 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task PostGames_UnreadableConfiguration_ReturnsBadRequestAndCreatesNoGame()
     {
         using var client = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
         var key = $"unreadable-{Guid.NewGuid()}";
 
         var response = await PostGameAsync(client, key, "5");
@@ -208,7 +208,7 @@ public class GameEndpointsTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var owner = fixture.CreateClient(cookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await HubTestSupport.CreateGame(owner);
         var count = await owner.PutAsJsonAsync(
             $"/games/{gameId}/membersCount",
@@ -229,7 +229,7 @@ public class GameEndpointsTests(AppFixture fixture)
             .Games.Where(g => g.Id == gameId)
             .ExecuteUpdateAsync(setters => setters.SetProperty(g => g.IntendedPlayersCount, 1));
         using var joiner = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, joiner);
+        await HubTestSupport.LoginAnonymously(fixture, joiner);
 
         var full = await joiner.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(code));
 
@@ -258,8 +258,8 @@ public class GameEndpointsTests(AppFixture fixture)
     {
         using var clientA = fixture.CreateClient();
         using var clientB = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, clientA);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, clientB);
+        await HubTestSupport.LoginAnonymously(fixture, clientA);
+        await HubTestSupport.LoginAnonymously(fixture, clientB);
 
         var responseA = await PostGameAsync(clientA, $"caller-a-{Guid.NewGuid()}", """{"a":1}""");
         responseA.EnsureSuccessStatusCode();
@@ -280,7 +280,7 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task GetRecentGames_ReturnsConfigurationUnchanged()
     {
         using var client = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
         const string json = """{"nested":{"array":[1,2,3]},"value":"hello"}""";
 
         var createResponse = await PostGameAsync(client, $"config-{Guid.NewGuid()}", json);
@@ -318,7 +318,7 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task GetLatestGame_NoGames_ReturnsNoContent()
     {
         using var client = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
 
         var response = await client.GetAsync("/games/latest");
 
@@ -329,7 +329,7 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task GetLatestGame_AfterTwoCreates_ReturnsTheMostRecent()
     {
         using var client = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
 
         var first = await PostGameAsync(client, $"latest-first-{Guid.NewGuid()}", """{"a":1}""");
         first.EnsureSuccessStatusCode();
@@ -360,11 +360,11 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task GetMembers_NonMember_ReturnsForbidden()
     {
         using var owner = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await CreateGameAsync(owner);
 
         using var outsider = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, outsider);
+        await HubTestSupport.LoginAnonymously(fixture, outsider);
 
         var response = await outsider.GetAsync($"/games/{gameId}/members");
 
@@ -385,11 +385,11 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task RemoveMember_NonMember_ReturnsForbidden()
     {
         using var owner = fixture.CreateClient();
-        var ownerId = await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
+        var ownerId = await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await CreateGameAsync(owner);
 
         using var outsider = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, outsider);
+        await HubTestSupport.LoginAnonymously(fixture, outsider);
 
         var response = await outsider.DeleteAsync($"/games/{gameId}/members/{ownerId}");
 
@@ -410,11 +410,11 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task SetMembersCount_NonMember_ReturnsForbidden()
     {
         using var owner = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await CreateGameAsync(owner);
 
         using var outsider = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, outsider);
+        await HubTestSupport.LoginAnonymously(fixture, outsider);
 
         var response = await PutMembersCountAsync(outsider, gameId, 2);
 
@@ -425,7 +425,7 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task SetMembersCount_Raise_UpdatesIntendedPlayersCount()
     {
         using var client = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
         var gameId = await CreateGameAsync(client);
 
         var response = await PutMembersCountAsync(client, gameId, 3);
@@ -440,10 +440,10 @@ public class GameEndpointsTests(AppFixture fixture)
     public async Task SetMembersCount_LowerBelowMemberCount_ReturnsValidationProblemAndLeavesCountUnchanged()
     {
         using var owner = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await CreateGameAsync(owner);
         using var second = fixture.CreateClient();
-        var secondId = await HubTestSupport.LoginAnonymouslyAsync(fixture, second);
+        var secondId = await HubTestSupport.LoginAnonymously(fixture, second);
         await AddMembershipAsync(gameId, secondId);
 
         var response = await PutMembersCountAsync(owner, gameId, 1);
