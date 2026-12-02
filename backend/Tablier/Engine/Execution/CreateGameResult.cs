@@ -2,9 +2,9 @@ using Tablier.Data;
 
 namespace Tablier.Engine.Execution;
 
-internal abstract record CreateGameResult
+internal union CreateGameResult(CreateGameResult.Created, CreateGameResult.InvalidConfiguration)
 {
-    internal sealed record Created(Game Game) : CreateGameResult;
+    internal sealed record Created(Game Game);
 
-    internal sealed record InvalidConfiguration(bool IsMissing) : CreateGameResult;
+    internal sealed record InvalidConfiguration(bool IsMissing);
 }

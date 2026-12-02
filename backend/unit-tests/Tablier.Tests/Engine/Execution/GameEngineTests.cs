@@ -217,7 +217,7 @@ public class GameEngineTests
 
         var result = await run.Engine.Join(Leaver, code);
 
-        Assert.IsType<JoinGameResult.UnusableInvite>(result);
+        Assert.IsType<JoinGameResult.UnusableInvite>(result.Value);
         Assert.Empty(run.Db.GameMembers);
     }
 
@@ -231,7 +231,7 @@ public class GameEngineTests
 
         var result = await run.Engine.Create(Member, "key", configuration);
 
-        Assert.Equal(new CreateGameResult.InvalidConfiguration(IsMissing: missing), result);
+        Assert.Equal(new CreateGameResult.InvalidConfiguration(IsMissing: missing), result.Value);
         Assert.Empty(run.Db.Games);
     }
 
@@ -243,7 +243,7 @@ public class GameEngineTests
 
         var result = await run.Engine.Create(Member, "key", configuration);
 
-        var game = Assert.IsType<CreateGameResult.Created>(result).Game;
+        var game = Assert.IsType<CreateGameResult.Created>(result.Value).Game;
         Assert.Equal(Member, game.OwnerId);
         Assert.Equal("key", game.IdempotencyKey);
         Assert.Equal(1, game.IntendedPlayersCount);
@@ -279,9 +279,9 @@ public class GameEngineTests
         var result = await run.Engine.Join(Leaver, code.ToLowerInvariant());
 
         if (full)
-            Assert.IsType<JoinGameResult.GameFull>(result);
+            Assert.IsType<JoinGameResult.GameFull>(result.Value);
         else
-            Assert.Equal(GameId, Assert.IsType<JoinGameResult.Joined>(result).Membership.GameId);
+            Assert.Equal(GameId, Assert.IsType<JoinGameResult.Joined>(result.Value).Membership.GameId);
         run.History.Verify(
             h =>
                 h.Append(
@@ -304,7 +304,7 @@ public class GameEngineTests
 
         var result = await run.Engine.Join(Leaver, code);
 
-        Assert.IsType<JoinGameResult.UnusableInvite>(result);
+        Assert.IsType<JoinGameResult.UnusableInvite>(result.Value);
         Assert.Empty(run.Db.GameMembers);
     }
 
@@ -317,7 +317,7 @@ public class GameEngineTests
 
         var result = await run.Engine.Join(Leaver, code);
 
-        Assert.IsType<JoinGameResult.UnusableInvite>(result);
+        Assert.IsType<JoinGameResult.UnusableInvite>(result.Value);
         Assert.Empty(run.Db.GameMembers);
         run.History.VerifyNoOtherCalls();
     }

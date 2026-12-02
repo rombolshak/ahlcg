@@ -2,11 +2,11 @@ using Tablier.Data;
 
 namespace Tablier.Engine.Execution;
 
-internal abstract record JoinGameResult
+internal union JoinGameResult(JoinGameResult.Joined, JoinGameResult.UnusableInvite, JoinGameResult.GameFull)
 {
-    internal sealed record Joined(GameMember Membership) : JoinGameResult;
+    internal sealed record Joined(GameMember Membership);
 
-    internal sealed record UnusableInvite : JoinGameResult;
+    internal sealed record UnusableInvite;
 
-    internal sealed record GameFull : JoinGameResult;
+    internal sealed record GameFull;
 }
