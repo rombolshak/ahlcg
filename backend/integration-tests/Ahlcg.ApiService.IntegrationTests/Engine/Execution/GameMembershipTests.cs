@@ -117,7 +117,7 @@ public class GameMembershipTests(AppFixture fixture)
             NullLogger<GameEngine<FixtureConfiguration, FixtureState, FixtureView>>.Instance
         );
         var created = Assert.IsType<CreateGameResult.Created>(
-            await engine.Create(owner, Guid.NewGuid().ToString(), JsonDocument.Parse("{}").RootElement)
+            await engine.Create(owner, Guid.NewGuid().ToString(), JsonElement.Parse("{}"))
         );
         created.Game.IntendedPlayersCount = 2;
         await db.SaveChangesAsync();

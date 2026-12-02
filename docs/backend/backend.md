@@ -1,6 +1,6 @@
 # Backend
 
-.NET 10 solution in `backend/`. All projects set `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>` — warnings break the build.
+.NET 11 solution in `backend/`. All projects set `<TreatWarningsAsErrors>true</TreatWarningsAsErrors>` — warnings break the build.
 
 [comments.md](../practice/comments.md) applies here as it does to the frontend: a comment is an exception, and XML-doc is for non-obvious public contracts only.
 

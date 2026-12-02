@@ -1,4 +1,3 @@
-using System.Net.Http.Json;
 using System.Text.Json;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
 using Microsoft.EntityFrameworkCore;
@@ -13,7 +12,7 @@ public class AuthEndpointsTests(AppFixture fixture)
     public async Task GetInfo_AnonymousUpgrade_ReturnsSameStoredIdWithoutSigningInAgain()
     {
         using var client = fixture.CreateClient();
-        var persistedId = await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        var persistedId = await HubTestSupport.LoginAnonymously(fixture, client);
 
         using var anonymousInfo = JsonDocument.Parse(await client.GetStringAsync("/auth/info"));
         Assert.Equal(persistedId, anonymousInfo.RootElement.GetProperty("userId").GetString());

@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
 using Tablier.Games;
 

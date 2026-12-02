@@ -954,7 +954,7 @@ public class GameEndpointsTests
 
     private static Mock<IGameEngine> CreateEngine() => new();
 
-    private static JsonElement ParseConfiguration(string json) => JsonDocument.Parse(json).RootElement.Clone();
+    private static JsonElement ParseConfiguration(string json) => JsonElement.Parse(json);
 
     private static async Task<Game> SeedGameAsync(
         ApplicationDbContext db,

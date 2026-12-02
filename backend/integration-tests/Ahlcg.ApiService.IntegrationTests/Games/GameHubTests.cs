@@ -21,8 +21,8 @@ public class GameHubTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        var userId = await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
-        var gameId = await HubTestSupport.CreateGameAsync(client);
+        var userId = await HubTestSupport.LoginAnonymously(fixture, client);
+        var gameId = await HubTestSupport.CreateGame(client);
 
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}");
         var announced = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -31,7 +31,7 @@ public class GameHubTests(AppFixture fixture)
         await connection.StartAsync();
 
         Assert.Equal(HubConnectionState.Connected, connection.State);
-        Assert.Equal(userId, await HubTestSupport.WithTimeoutAsync(announced.Task));
+        Assert.Equal(userId, await HubTestSupport.AwaitWithTimeout(announced.Task));
     }
 
     [Fact]
@@ -39,12 +39,12 @@ public class GameHubTests(AppFixture fixture)
     {
         var ownerCookies = new CookieContainer();
         using var owner = fixture.CreateClient(ownerCookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
-        var gameId = await HubTestSupport.CreateGameAsync(owner);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
+        var gameId = await HubTestSupport.CreateGame(owner);
 
         var outsiderCookies = new CookieContainer();
         using var outsider = fixture.CreateClient(outsiderCookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, outsider);
+        await HubTestSupport.LoginAnonymously(fixture, outsider);
 
         await using var connection = HubTestSupport.BuildConnection(fixture, outsiderCookies, $"gameId={gameId}");
         var exited = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -53,7 +53,7 @@ public class GameHubTests(AppFixture fixture)
         await connection.StartAsync();
 
         Assert.Equal(HubConnectionState.Connected, connection.State);
-        Assert.Equal("NotAMember", await HubTestSupport.WithTimeoutAsync(exited.Task));
+        Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(exited.Task));
     }
 
     [Fact]
@@ -61,7 +61,7 @@ public class GameHubTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
 
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, query: null);
 
@@ -85,8 +85,8 @@ public class GameHubTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        var userId = await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
-        var gameId = await HubTestSupport.CreateGameAsync(client);
+        var userId = await HubTestSupport.LoginAnonymously(fixture, client);
+        var gameId = await HubTestSupport.CreateGame(client);
         var joinedAt = await ReadLastPlayedAtAsync(gameId, userId);
 
         await using (var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}"))
@@ -104,13 +104,13 @@ public class GameHubTests(AppFixture fixture)
     {
         var ownerCookies = new CookieContainer();
         using var owner = fixture.CreateClient(ownerCookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
-        var gameId = await HubTestSupport.CreateGameAsync(owner);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
+        var gameId = await HubTestSupport.CreateGame(owner);
 
         var targetCookies = new CookieContainer();
         using var target = fixture.CreateClient(targetCookies);
-        var targetId = await HubTestSupport.LoginAnonymouslyAsync(fixture, target);
-        await HubTestSupport.AddMembershipAsync(fixture, gameId, targetId);
+        var targetId = await HubTestSupport.LoginAnonymously(fixture, target);
+        await HubTestSupport.AddMembership(fixture, gameId, targetId);
 
         await using var connection = HubTestSupport.BuildConnection(fixture, targetCookies, $"gameId={gameId}");
         var exited = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -120,14 +120,14 @@ public class GameHubTests(AppFixture fixture)
         var removeResponse = await owner.DeleteAsync($"/games/{gameId}/members/{targetId}");
         removeResponse.EnsureSuccessStatusCode();
 
-        Assert.Equal("NotAMember", await HubTestSupport.WithTimeoutAsync(exited.Task));
+        Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(exited.Task));
 
         await using var reconnection = HubTestSupport.BuildConnection(fixture, targetCookies, $"gameId={gameId}");
         var exitedAgain = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         reconnection.On<string>(nameof(IGameClient.Exit), reason => exitedAgain.TrySetResult(reason));
         await reconnection.StartAsync();
 
-        Assert.Equal("NotAMember", await HubTestSupport.WithTimeoutAsync(exitedAgain.Task));
+        Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(exitedAgain.Task));
     }
 
     [Fact]
@@ -135,8 +135,8 @@ public class GameHubTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        var userId = await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
-        var gameId = await HubTestSupport.CreateGameAsync(client);
+        var userId = await HubTestSupport.LoginAnonymously(fixture, client);
+        var gameId = await HubTestSupport.CreateGame(client);
 
         await using (var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}"))
         {
@@ -222,6 +222,6 @@ public class GameHubTests(AppFixture fixture)
 
         await connection.StartAsync();
 
-        return await HubTestSupport.WithTimeoutAsync(closed.Task);
+        return await HubTestSupport.AwaitWithTimeout(closed.Task);
     }
 }

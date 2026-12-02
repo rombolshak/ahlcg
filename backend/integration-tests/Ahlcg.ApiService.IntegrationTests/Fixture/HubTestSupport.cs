@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
@@ -29,12 +28,12 @@ internal static class HubTestSupport
             .Build();
     }
 
-    public static async Task<Guid> CreateGameAsync(HttpClient client)
+    public static async Task<Guid> CreateGame(HttpClient client)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, "/games")
         {
             Content = JsonContent.Create(
-                new GameEndpoints.CreateGameRequest(JsonDocument.Parse("""{"hub":true}""").RootElement.Clone()),
+                new GameEndpoints.CreateGameRequest(JsonElement.Parse("""{"hub":true}""")),
                 options: JsonSerializerOptions.Web
             ),
         };
@@ -48,7 +47,7 @@ internal static class HubTestSupport
         return dto.Id;
     }
 
-    public static async Task AddMembershipAsync(AppFixtureBase fixture, Guid gameId, string userId)
+    public static async Task AddMembership(AppFixtureBase fixture, Guid gameId, string userId)
     {
         await using var db = fixture.CreateDbContext();
         var now = DateTimeOffset.UtcNow;
@@ -64,14 +63,9 @@ internal static class HubTestSupport
         await db.SaveChangesAsync();
     }
 
-    public static async Task<T> WithTimeoutAsync<T>(Task<T> task)
-    {
-        var completed = await Task.WhenAny(task, Task.Delay(TimeSpan.FromSeconds(15)));
-        Assert.Same(task, completed);
-        return await task;
-    }
+    public static Task<T> AwaitWithTimeout<T>(Task<T> task) => task.WaitAsync(TimeSpan.FromSeconds(15));
 
-    public static async Task<string> LoginAnonymouslyAsync(AppFixtureBase fixture, HttpClient client)
+    public static async Task<string> LoginAnonymously(AppFixtureBase fixture, HttpClient client)
     {
         await using var before = fixture.CreateDbContext();
         var beforeIds = await before.Users.Select(u => u.Id).ToListAsync();

@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading.Channels;
@@ -29,8 +28,8 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
-        var gameId = await HubTestSupport.CreateGameAsync(client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
+        var gameId = await HubTestSupport.CreateGame(client);
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}");
         await connection.StartAsync();
 
@@ -51,8 +50,8 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
-        var gameId = await HubTestSupport.CreateGameAsync(client);
+        await HubTestSupport.LoginAnonymously(fixture, client);
+        var gameId = await HubTestSupport.CreateGame(client);
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}");
         await connection.StartAsync();
         var sync = await connection.InvokeAsync<JsonElement?>(nameof(GameHub.GetState));
@@ -74,16 +73,16 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         var ownerCookies = new CookieContainer();
         using var owner = fixture.CreateClient(ownerCookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
-        var gameId = await HubTestSupport.CreateGameAsync(owner);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
+        var gameId = await HubTestSupport.CreateGame(owner);
         var outsiderCookies = new CookieContainer();
         using var outsider = fixture.CreateClient(outsiderCookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, outsider);
+        await HubTestSupport.LoginAnonymously(fixture, outsider);
         await using var connection = HubTestSupport.BuildConnection(fixture, outsiderCookies, $"gameId={gameId}");
         var exited = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         connection.On<string>(nameof(IGameClient.Exit), reason => exited.TrySetResult(reason));
         await connection.StartAsync();
-        await HubTestSupport.WithTimeoutAsync(exited.Task);
+        await HubTestSupport.AwaitWithTimeout(exited.Task);
 
         var sync = await connection.InvokeAsync<JsonElement?>(nameof(GameHub.GetState));
 
@@ -137,7 +136,7 @@ public class GameStepLoopTests(AppFixture fixture)
         var executed = await game.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "nope");
 
         Assert.Null(executed);
-        Assert.False(await game.HasChangeWithinAsync(TimeSpan.FromMilliseconds(500)));
+        Assert.False(await game.HasChangeWithin(TimeSpan.FromMilliseconds(500)));
         await using var db = fixture.CreateDbContext();
         Assert.False(await db.GameSteps.AnyAsync(s => s.GameId == game.GameId));
     }
@@ -219,7 +218,7 @@ public class GameStepLoopTests(AppFixture fixture)
         Assert.Equal(1, change.GetProperty("version").GetInt32());
         var others = ApplyView(ownerSync, change)["others"]!.AsObject();
         Assert.Equal(nameof(SecretSign.Zero), others[newcomer.UserId]!.GetValue<string>());
-        Assert.False(await newcomer.HasChangeWithinAsync(TimeSpan.FromMilliseconds(500)));
+        Assert.False(await newcomer.HasChangeWithin(TimeSpan.FromMilliseconds(500)));
     }
 
     [Fact]
@@ -290,7 +289,7 @@ public class GameStepLoopTests(AppFixture fixture)
         Assert.Equal(2, change.GetProperty("version").GetInt32());
         var others = ApplyView(ownerSync, change)["others"]!.AsObject();
         Assert.False(others.ContainsKey(member.UserId));
-        Assert.Equal("NotAMember", await HubTestSupport.WithTimeoutAsync(member.Exited));
+        Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(member.Exited));
         Assert.Null(await member.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc"));
     }
 
@@ -317,8 +316,8 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         var ownerCookies = new CookieContainer();
         using var owner = fixture.CreateClient(ownerCookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, owner);
-        var gameId = await HubTestSupport.CreateGameAsync(owner);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
+        var gameId = await HubTestSupport.CreateGame(owner);
         var membersCount = await owner.PutAsJsonAsync(
             $"/games/{gameId}/membersCount",
             new GameEndpoints.SetMembersCountRequest(2)
@@ -328,31 +327,31 @@ public class GameStepLoopTests(AppFixture fixture)
         await using var ownerConnection = HubTestSupport.BuildConnection(fixture, ownerCookies, $"gameId={gameId}");
         ownerConnection.On<string?>(nameof(IGameClient.InviteCodeChanged), code => ownerCodes.Writer.TryWrite(code));
         await ownerConnection.StartAsync();
-        var code = await HubTestSupport.WithTimeoutAsync(ownerCodes.Reader.ReadAsync().AsTask());
+        var code = await HubTestSupport.AwaitWithTimeout(ownerCodes.Reader.ReadAsync().AsTask());
         Assert.NotNull(code);
         Assert.Equal(6, code.Length);
 
         var joinerCookies = new CookieContainer();
         using var joiner = fixture.CreateClient(joinerCookies);
-        await HubTestSupport.LoginAnonymouslyAsync(fixture, joiner);
+        await HubTestSupport.LoginAnonymously(fixture, joiner);
         var join = await joiner.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(code));
         join.EnsureSuccessStatusCode();
 
-        var closed = await HubTestSupport.WithTimeoutAsync(ownerCodes.Reader.ReadAsync().AsTask());
+        var closed = await HubTestSupport.AwaitWithTimeout(ownerCodes.Reader.ReadAsync().AsTask());
         Assert.Null(closed);
         var joinerCodes = Channel.CreateUnbounded<string?>();
         await using var joinerConnection = HubTestSupport.BuildConnection(fixture, joinerCookies, $"gameId={gameId}");
         joinerConnection.On<string?>(nameof(IGameClient.InviteCodeChanged), c => joinerCodes.Writer.TryWrite(c));
         await joinerConnection.StartAsync();
-        Assert.Null(await HubTestSupport.WithTimeoutAsync(joinerCodes.Reader.ReadAsync().AsTask()));
+        Assert.Null(await HubTestSupport.AwaitWithTimeout(joinerCodes.Reader.ReadAsync().AsTask()));
     }
 
     private async Task<GameRun> StartGameAsync()
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        var userId = await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
-        var gameId = await HubTestSupport.CreateGameAsync(client);
+        var userId = await HubTestSupport.LoginAnonymously(fixture, client);
+        var gameId = await HubTestSupport.CreateGame(client);
         return await GameRun.ConnectAsync(fixture, cookies, gameId, userId);
     }
 
@@ -360,8 +359,8 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
-        var userId = await HubTestSupport.LoginAnonymouslyAsync(fixture, client);
-        await HubTestSupport.AddMembershipAsync(fixture, owner.GameId, userId);
+        var userId = await HubTestSupport.LoginAnonymously(fixture, client);
+        await HubTestSupport.AddMembership(fixture, owner.GameId, userId);
         return await GameRun.ConnectAsync(fixture, cookies, owner.GameId, userId);
     }
 
@@ -430,12 +429,20 @@ public class GameStepLoopTests(AppFixture fixture)
         }
 
         public async Task<JsonElement> NextChangeAsync() =>
-            await HubTestSupport.WithTimeoutAsync(_changes.Reader.ReadAsync().AsTask());
+            await HubTestSupport.AwaitWithTimeout(_changes.Reader.ReadAsync().AsTask());
 
-        public async Task<bool> HasChangeWithinAsync(TimeSpan wait)
+        public async Task<bool> HasChangeWithin(TimeSpan wait)
         {
-            var read = _changes.Reader.ReadAsync().AsTask();
-            return await Task.WhenAny(read, Task.Delay(wait)) == read;
+            using var timeout = new CancellationTokenSource(wait);
+            try
+            {
+                await _changes.Reader.ReadAsync(timeout.Token);
+                return true;
+            }
+            catch (OperationCanceledException)
+            {
+                return false;
+            }
         }
 
         public ValueTask DisposeAsync() => Connection.DisposeAsync();
