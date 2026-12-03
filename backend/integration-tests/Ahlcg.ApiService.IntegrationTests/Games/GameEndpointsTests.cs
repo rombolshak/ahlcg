@@ -3,7 +3,6 @@ using System.Text.Json;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
-using Tablier.Data;
 using Tablier.Games;
 
 namespace Ahlcg.ApiService.IntegrationTests.Games;
@@ -210,11 +209,6 @@ public class GameEndpointsTests(AppFixture fixture)
         using var owner = fixture.CreateClient(cookies);
         await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await HubTestSupport.CreateGame(owner);
-        var count = await owner.PutAsJsonAsync(
-            $"/games/{gameId}/membersCount",
-            new GameEndpoints.SetMembersCountRequest(2)
-        );
-        count.EnsureSuccessStatusCode();
         var invite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}");
         connection.On<string?>(nameof(IGameClient.InviteCodeChanged), code =>
@@ -223,6 +217,7 @@ public class GameEndpointsTests(AppFixture fixture)
                 invite.TrySetResult(code);
         });
         await connection.StartAsync();
+        Assert.Null(await connection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 2));
         var code = await HubTestSupport.AwaitWithTimeout(invite.Task);
         await using var db = fixture.CreateDbContext();
         await db
@@ -346,148 +341,12 @@ public class GameEndpointsTests(AppFixture fixture)
         Assert.Equal(secondDto.Id, dto.Id);
     }
 
-    [Fact]
-    public async Task GetMembers_WithoutCookie_ReturnsUnauthorized()
-    {
-        using var client = fixture.CreateClient();
-
-        var response = await client.GetAsync($"/games/{Guid.NewGuid()}/members");
-
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-    }
-
-    [Fact]
-    public async Task GetMembers_NonMember_ReturnsForbidden()
-    {
-        using var owner = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymously(fixture, owner);
-        var gameId = await CreateGameAsync(owner);
-
-        using var outsider = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymously(fixture, outsider);
-
-        var response = await outsider.GetAsync($"/games/{gameId}/members");
-
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-    }
-
-    [Fact]
-    public async Task RemoveMember_WithoutCookie_ReturnsUnauthorized()
-    {
-        using var client = fixture.CreateClient();
-
-        var response = await client.DeleteAsync($"/games/{Guid.NewGuid()}/members/{Guid.NewGuid()}");
-
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-    }
-
-    [Fact]
-    public async Task RemoveMember_NonMember_ReturnsForbidden()
-    {
-        using var owner = fixture.CreateClient();
-        var ownerId = await HubTestSupport.LoginAnonymously(fixture, owner);
-        var gameId = await CreateGameAsync(owner);
-
-        using var outsider = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymously(fixture, outsider);
-
-        var response = await outsider.DeleteAsync($"/games/{gameId}/members/{ownerId}");
-
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-    }
-
-    [Fact]
-    public async Task SetMembersCount_WithoutCookie_ReturnsUnauthorized()
-    {
-        using var client = fixture.CreateClient();
-
-        var response = await PutMembersCountAsync(client, Guid.NewGuid(), 2);
-
-        Assert.Equal(HttpStatusCode.Unauthorized, response.StatusCode);
-    }
-
-    [Fact]
-    public async Task SetMembersCount_NonMember_ReturnsForbidden()
-    {
-        using var owner = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymously(fixture, owner);
-        var gameId = await CreateGameAsync(owner);
-
-        using var outsider = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymously(fixture, outsider);
-
-        var response = await PutMembersCountAsync(outsider, gameId, 2);
-
-        Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
-    }
-
-    [Fact]
-    public async Task SetMembersCount_Raise_UpdatesIntendedPlayersCount()
-    {
-        using var client = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymously(fixture, client);
-        var gameId = await CreateGameAsync(client);
-
-        var response = await PutMembersCountAsync(client, gameId, 3);
-
-        Assert.Equal(HttpStatusCode.NoContent, response.StatusCode);
-        await using var db = fixture.CreateDbContext();
-        var stored = await db.Games.AsNoTracking().SingleAsync(g => g.Id == gameId);
-        Assert.Equal(3, stored.IntendedPlayersCount);
-    }
-
-    [Fact]
-    public async Task SetMembersCount_LowerBelowMemberCount_ReturnsValidationProblemAndLeavesCountUnchanged()
-    {
-        using var owner = fixture.CreateClient();
-        await HubTestSupport.LoginAnonymously(fixture, owner);
-        var gameId = await CreateGameAsync(owner);
-        using var second = fixture.CreateClient();
-        var secondId = await HubTestSupport.LoginAnonymously(fixture, second);
-        await AddMembershipAsync(gameId, secondId);
-
-        var response = await PutMembersCountAsync(owner, gameId, 1);
-
-        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
-        await using var db = fixture.CreateDbContext();
-        var stored = await db.Games.AsNoTracking().SingleAsync(g => g.Id == gameId);
-        Assert.Equal(1, stored.IntendedPlayersCount);
-    }
-
-    private async Task AddMembershipAsync(Guid gameId, string userId)
-    {
-        await using var db = fixture.CreateDbContext();
-        var now = DateTimeOffset.UtcNow;
-        db.GameMembers.Add(
-            new GameMember
-            {
-                GameId = gameId,
-                UserId = userId,
-                JoinedAt = now,
-                LastPlayedAt = now,
-            }
-        );
-        await db.SaveChangesAsync();
-    }
-
     private static async Task<Guid> CreateGameAsync(HttpClient client)
     {
         var response = await PostGameAsync(client, $"members-{Guid.NewGuid()}", """{"a":1}""");
         response.EnsureSuccessStatusCode();
         var dto = await ReadGameAsync(response);
         return dto.Id;
-    }
-
-    private static async Task<HttpResponseMessage> PutMembersCountAsync(HttpClient client, Guid gameId, int count)
-    {
-        using var request = new HttpRequestMessage(HttpMethod.Put, $"/games/{gameId}/membersCount")
-        {
-            Content = JsonContent.Create(
-                new GameEndpoints.SetMembersCountRequest(count),
-                options: JsonSerializerOptions.Web
-            ),
-        };
-        return await client.SendAsync(request);
     }
 
     private static JsonElement ParseConfig(string json) => JsonElement.Parse(json);

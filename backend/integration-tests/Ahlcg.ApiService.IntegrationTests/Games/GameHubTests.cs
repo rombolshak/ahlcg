@@ -1,8 +1,8 @@
 using System.Net;
-using System.Text.Json;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
+using Npgsql;
 using Tablier.Games;
 
 namespace Ahlcg.ApiService.IntegrationTests.Games;
@@ -52,7 +52,6 @@ public class GameHubTests(AppFixture fixture)
 
         await connection.StartAsync();
 
-        Assert.Equal(HubConnectionState.Connected, connection.State);
         Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(exited.Task));
     }
 
@@ -107,18 +106,28 @@ public class GameHubTests(AppFixture fixture)
         await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await HubTestSupport.CreateGame(owner);
 
+        await using var ownerConnection = HubTestSupport.BuildConnection(fixture, ownerCookies, $"gameId={gameId}");
+        var invite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ownerConnection.On<string?>(nameof(IGameClient.InviteCodeChanged), code =>
+        {
+            if (code is not null)
+                invite.TrySetResult(code);
+        });
+        await ownerConnection.StartAsync();
+        Assert.Null(await ownerConnection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 2));
+        var code = await HubTestSupport.AwaitWithTimeout(invite.Task);
         var targetCookies = new CookieContainer();
         using var target = fixture.CreateClient(targetCookies);
         var targetId = await HubTestSupport.LoginAnonymously(fixture, target);
-        await HubTestSupport.AddMembership(fixture, gameId, targetId);
+        var join = await target.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(code));
+        join.EnsureSuccessStatusCode();
 
         await using var connection = HubTestSupport.BuildConnection(fixture, targetCookies, $"gameId={gameId}");
         var exited = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         connection.On<string>(nameof(IGameClient.Exit), reason => exited.TrySetResult(reason));
         await connection.StartAsync();
 
-        var removeResponse = await owner.DeleteAsync($"/games/{gameId}/members/{targetId}");
-        removeResponse.EnsureSuccessStatusCode();
+        Assert.Null(await ownerConnection.InvokeAsync<string?>(nameof(GameHub.RemoveMember), targetId));
 
         Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(exited.Task));
 
@@ -131,53 +140,120 @@ public class GameHubTests(AppFixture fixture)
     }
 
     [Fact]
-    public async Task GetMembers_ReflectsConnectionState()
+    public async Task RemoveMember_MultipleTabs_RevokesBothAndRotatesInvite()
+    {
+        var ownerCookies = new CookieContainer();
+        using var owner = fixture.CreateClient(ownerCookies);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
+        var gameId = await HubTestSupport.CreateGame(owner);
+        await using var ownerConnection = HubTestSupport.BuildConnection(fixture, ownerCookies, $"gameId={gameId}");
+        var firstCode = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var rotated = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        string? oldCode = null;
+        ownerConnection.On<string?>(nameof(IGameClient.InviteCodeChanged), code =>
+        {
+            if (code is null)
+                return;
+            if (oldCode is null)
+                firstCode.TrySetResult(code);
+            else if (code != oldCode)
+                rotated.TrySetResult(code);
+        });
+        await ownerConnection.StartAsync();
+        Assert.Null(await ownerConnection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 3));
+        oldCode = await HubTestSupport.AwaitWithTimeout(firstCode.Task);
+        var targetCookies = new CookieContainer();
+        using var target = fixture.CreateClient(targetCookies);
+        var targetId = await HubTestSupport.LoginAnonymously(fixture, target);
+        var join = await target.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(oldCode));
+        join.EnsureSuccessStatusCode();
+        await using var first = HubTestSupport.BuildConnection(fixture, targetCookies, $"gameId={gameId}");
+        await using var second = HubTestSupport.BuildConnection(fixture, targetCookies, $"gameId={gameId}");
+        var firstExit = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var secondExit = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        first.On<string>(nameof(IGameClient.Exit), reason => firstExit.TrySetResult(reason));
+        second.On<string>(nameof(IGameClient.Exit), reason => secondExit.TrySetResult(reason));
+        await first.StartAsync();
+        await second.StartAsync();
+
+        await AssertQueuedRemoval(ownerConnection, first, gameId, targetId);
+
+        Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(firstExit.Task));
+        Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(secondExit.Task));
+        Assert.Null(await first.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc"));
+        Assert.Null(await second.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc"));
+        Assert.NotEqual(oldCode, await HubTestSupport.AwaitWithTimeout(rotated.Task));
+        var rejoin = await target.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(oldCode));
+        Assert.Equal(HttpStatusCode.NotFound, rejoin.StatusCode);
+    }
+
+    [Fact]
+    public async Task GetMembers_ConnectedMember_IncludesIdentityAndPresence()
     {
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
         var userId = await HubTestSupport.LoginAnonymously(fixture, client);
         var gameId = await HubTestSupport.CreateGame(client);
+        await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}");
+        await connection.StartAsync();
 
-        await using (var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}"))
-        {
-            await connection.StartAsync();
+        var members = await connection.InvokeAsync<MemberDto[]>(nameof(GameHub.GetMembers));
 
-            Assert.True(await WaitForOnlineStateAsync(client, gameId, userId, expected: true));
-
-            await connection.StopAsync();
-        }
-
-        Assert.False(await WaitForOnlineStateAsync(client, gameId, userId, expected: false));
+        var member = Assert.Single(members);
+        Assert.Equal(userId, member.UserId);
+        Assert.True(member.IsAnonymous);
+        Assert.True(member.IsOnline);
     }
 
-    private static async Task<bool> WaitForOnlineStateAsync(
-        HttpClient client,
+    private async Task AssertQueuedRemoval(HubConnection owner, HubConnection target, Guid gameId, string userId)
+    {
+        await using var blocker = new NpgsqlConnection(fixture.ConnectionString);
+        await blocker.OpenAsync();
+        await using var transaction = await blocker.BeginTransactionAsync();
+        await LockMember(blocker, transaction, gameId, userId);
+        var removal = owner.InvokeAsync<string?>(nameof(GameHub.RemoveMember), userId);
+        await WaitForBlockedBackend(blocker.ProcessID);
+        var queued = target.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc");
+        Assert.False(queued.IsCompleted);
+        await transaction.CommitAsync();
+        Assert.Null(await removal);
+        Assert.Null(await queued);
+    }
+
+    private static async Task LockMember(
+        NpgsqlConnection connection,
+        NpgsqlTransaction transaction,
         Guid gameId,
-        string userId,
-        bool expected
+        string userId
     )
     {
-        var deadline = DateTime.UtcNow.AddSeconds(15);
-        var online = !expected;
-        while (DateTime.UtcNow < deadline)
-        {
-            online = await ReadOnlineStateAsync(client, gameId, userId);
-            if (online == expected)
-                return online;
-            await Task.Delay(200);
-        }
-
-        return online;
+        await using var command = new NpgsqlCommand(
+            "SELECT 1 FROM \"GameMembers\" WHERE \"GameId\" = @game AND \"UserId\" = @user FOR UPDATE",
+            connection,
+            transaction
+        );
+        command.Parameters.AddWithValue("game", gameId);
+        command.Parameters.AddWithValue("user", userId);
+        await command.ExecuteScalarAsync();
     }
 
-    private static async Task<bool> ReadOnlineStateAsync(HttpClient client, Guid gameId, string userId)
+    private async Task WaitForBlockedBackend(int blockerId)
     {
-        var response = await client.GetAsync($"/games/{gameId}/members");
-        response.EnsureSuccessStatusCode();
-
-        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        var member = document.RootElement.EnumerateArray().Single(m => m.GetProperty("userId").GetString() == userId);
-        return member.GetProperty("isOnline").GetBoolean();
+        await using var observer = new NpgsqlConnection(fixture.ConnectionString);
+        await observer.OpenAsync();
+        await using var command = new NpgsqlCommand(
+            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE @blocker = ANY(pg_blocking_pids(pid)))",
+            observer
+        );
+        command.Parameters.AddWithValue("blocker", blockerId);
+        var deadline = DateTime.UtcNow.AddSeconds(15);
+        while (DateTime.UtcNow < deadline)
+        {
+            if ((bool)(await command.ExecuteScalarAsync())!)
+                return;
+            await Task.Delay(50);
+        }
+        throw new TimeoutException("The removal did not reach the locked membership row.");
     }
 
     private async Task<DateTimeOffset> ReadLastPlayedAtAsync(Guid gameId, string userId)

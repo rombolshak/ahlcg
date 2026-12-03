@@ -81,6 +81,98 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.Equal(run.Code, run.Sessions.Find(run.GameId)!.InviteCode);
     }
 
+    [Fact]
+    public async Task RemoveMember_HistorySaveFails_RollsBackMembershipAndCapacity()
+    {
+        await using var run = await StartGame();
+        Assert.IsType<JoinGameResult.Joined>((await run.Engine.Join(run.Joiner, run.Code)).Value);
+        run.Failure.FailAppend = true;
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.Engine.RemoveMember(run.Connection, run.Joiner));
+
+        await using var reader = fixture.CreateDbContext();
+        Assert.True(await reader.GameMembers.AnyAsync(m => m.GameId == run.GameId && m.UserId == run.Joiner));
+        Assert.Equal(
+            2,
+            await reader.Games.Where(g => g.Id == run.GameId).Select(g => g.IntendedPlayersCount).SingleAsync()
+        );
+        Assert.Single(await reader.GameSteps.Where(s => s.GameId == run.GameId).ToListAsync());
+    }
+
+    [Fact]
+    public async Task RemoveMember_CommitRetries_CommitsOneIrreversibleStep()
+    {
+        await using var run = await StartGame();
+        Assert.IsType<JoinGameResult.Joined>((await run.Engine.Join(run.Joiner, run.Code)).Value);
+        run.Failure.FailCommit = true;
+
+        Assert.Null(await run.Engine.RemoveMember(run.Connection, run.Joiner));
+
+        await using var reader = fixture.CreateDbContext();
+        Assert.False(await reader.GameMembers.AnyAsync(m => m.GameId == run.GameId && m.UserId == run.Joiner));
+        Assert.Equal(
+            1,
+            await reader.Games.Where(g => g.Id == run.GameId).Select(g => g.IntendedPlayersCount).SingleAsync()
+        );
+        var steps = await reader.GameSteps.Where(s => s.GameId == run.GameId).OrderBy(s => s.Version).ToListAsync();
+        Assert.Equal(2, steps.Count);
+        Assert.True(steps[1].IsIrreversible);
+    }
+
+    [Fact]
+    public async Task RemoveMember_CommitAcknowledgementFails_CompletesRevocationOnce()
+    {
+        await using var run = await StartGame();
+        var game = await run.Db.Games.SingleAsync(g => g.Id == run.GameId);
+        game.IntendedPlayersCount = 3;
+        await run.Db.SaveChangesAsync();
+        Assert.IsType<JoinGameResult.Joined>((await run.Engine.Join(run.Joiner, run.Code)).Value);
+        var oldCode = run.Sessions.Find(run.GameId)!.InviteCode;
+        var first = new GameConnection(run.GameId, run.Joiner, "tab-1");
+        var second = new GameConnection(run.GameId, run.Joiner, "tab-2");
+        foreach (var tab in new[] { first, second })
+        {
+            run.Sessions.Admit(tab, () => { });
+            run.Sessions.Join(run.GameId, run.Joiner, tab.ConnectionId, DateTimeOffset.UtcNow);
+        }
+        run.Clients.StateChanges = 0;
+        run.Clients.Exits = 0;
+        run.Clients.InviteChanges = 0;
+        run.Failure.FailAfterCommit = true;
+
+        Assert.Null(await run.Engine.RemoveMember(run.Connection, run.Joiner));
+
+        await using var reader = fixture.CreateDbContext();
+        Assert.False(await reader.GameMembers.AnyAsync(m => m.GameId == run.GameId && m.UserId == run.Joiner));
+        Assert.Equal(
+            2,
+            await reader.Games.Where(g => g.Id == run.GameId).Select(g => g.IntendedPlayersCount).SingleAsync()
+        );
+        var steps = await reader.GameSteps.Where(s => s.GameId == run.GameId).OrderBy(s => s.Version).ToListAsync();
+        Assert.Equal(2, steps.Count);
+        Assert.True(steps[1].IsIrreversible);
+        Assert.Equal(2, (await run.Engine.GetMemberState(run.Connection))!.Version);
+        Assert.Null(await run.Engine.GetMembers(first));
+        Assert.Null(await run.Engine.GetMemberState(first));
+        Assert.Null(await run.Engine.Execute(second, "shared:inc"));
+        Assert.Equal("NotAMember", await run.Engine.SetMemberCount(first, 2));
+        Assert.Equal(4, run.Groups.Removals.Count);
+        Assert.Equal(1, run.Clients.StateChanges);
+        Assert.Equal(1, run.Clients.Exits);
+        Assert.Equal(1, run.Clients.InviteChanges);
+        Assert.All(new[] { first, second }, tab =>
+        {
+            Assert.Contains((tab.ConnectionId, run.GameId.ToString()), run.Groups.Removals);
+            Assert.Contains(
+                (tab.ConnectionId, GameHub.GetMemberGroupName(run.GameId, run.Joiner)),
+                run.Groups.Removals
+            );
+        });
+        Assert.NotNull(oldCode);
+        Assert.Null(run.Sessions.FindByInviteCode(oldCode));
+        Assert.NotEqual(oldCode, run.Sessions.Find(run.GameId)!.InviteCode);
+    }
+
     private async Task<Run> StartGame()
     {
         var failure = new JoinFailure();
@@ -101,6 +193,9 @@ public class GameMembershipTests(AppFixture fixture)
             provider.GetRequiredService<IMeterFactory>(),
             NullLogger<GameSessions>.Instance
         );
+        var hub = provider.GetRequiredService<IHubContext<GameHub, IGameClient>>();
+        var groups = new RecordingGroups(hub.Groups);
+        var clients = new RecordingClients(hub.Clients);
         var engine = new GameEngine<FixtureConfiguration, FixtureState, FixtureView>(
             new GameRules<FixtureConfiguration, FixtureState, FixtureView>(
                 new FixtureConfigurator(),
@@ -110,7 +205,7 @@ public class GameMembershipTests(AppFixture fixture)
             new GameHistory<FixtureState>(db, NullLogger<GameHistory<FixtureState>>.Instance),
             new GameMutationGate(),
             db,
-            provider.GetRequiredService<IHubContext<GameHub, IGameClient>>(),
+            new RecordingHub(clients, groups),
             Options.Create(new JsonHubProtocolOptions()),
             sessions,
             TimeProvider.System,
@@ -121,8 +216,22 @@ public class GameMembershipTests(AppFixture fixture)
         created.Game.IntendedPlayersCount = 2;
         await db.SaveChangesAsync();
         sessions.Join(created.Game.Id, owner, "connection", DateTimeOffset.UtcNow);
+        var connection = new GameConnection(created.Game.Id, owner, "connection");
+        sessions.Admit(connection, () => { });
         var code = sessions.SyncInviteCode(created.Game.Id, memberCount: 1, intendedPlayersCount: 2)!.InviteCode!;
-        return new Run(db, provider, engine, sessions, created.Game.Id, joiner, code, failure);
+        return new Run(
+            db,
+            provider,
+            engine,
+            sessions,
+            created.Game.Id,
+            connection,
+            joiner,
+            code,
+            failure,
+            groups,
+            clients
+        );
     }
 
     private sealed record Run(
@@ -131,9 +240,12 @@ public class GameMembershipTests(AppFixture fixture)
         IGameEngine Engine,
         GameSessions Sessions,
         Guid GameId,
+        GameConnection Connection,
         string Joiner,
         string Code,
-        JoinFailure Failure
+        JoinFailure Failure,
+        RecordingGroups Groups,
+        RecordingClients Clients
     ) : IAsyncDisposable
     {
         public async ValueTask DisposeAsync()
@@ -143,12 +255,111 @@ public class GameMembershipTests(AppFixture fixture)
         }
     }
 
+    private sealed class RecordingHub(RecordingClients clients, RecordingGroups groups)
+        : IHubContext<GameHub, IGameClient>
+    {
+        public IHubClients<IGameClient> Clients => clients;
+        public IGroupManager Groups => groups;
+    }
+
+    private sealed class RecordingClients(IHubClients<IGameClient> inner) : IHubClients<IGameClient>
+    {
+        public int StateChanges { get; set; }
+        public int Exits { get; set; }
+        public int InviteChanges { get; set; }
+        public IGameClient All => inner.All;
+
+        public IGameClient AllExcept(IReadOnlyList<string> excludedConnectionIds) =>
+            inner.AllExcept(excludedConnectionIds);
+
+        public IGameClient Client(string connectionId) => inner.Client(connectionId);
+
+        public IGameClient Clients(IReadOnlyList<string> connectionIds) => inner.Clients(connectionIds);
+
+        public IGameClient Group(string groupName) => new RecordingClient(inner.Group(groupName), this);
+
+        public IGameClient GroupExcept(string groupName, IReadOnlyList<string> excludedConnectionIds) =>
+            inner.GroupExcept(groupName, excludedConnectionIds);
+
+        public IGameClient Groups(IReadOnlyList<string> groupNames) => inner.Groups(groupNames);
+
+        public IGameClient User(string userId) => inner.User(userId);
+
+        public IGameClient Users(IReadOnlyList<string> userIds) => inner.Users(userIds);
+    }
+
+    private sealed class RecordingClient(IGameClient inner, RecordingClients recording) : IGameClient
+    {
+        public Task MemberConnected(string userId) => inner.MemberConnected(userId);
+
+        public Task MemberDisconnected(string userId) => inner.MemberDisconnected(userId);
+
+        public Task StateChanged(StateChange change)
+        {
+            recording.StateChanges++;
+            return inner.StateChanged(change);
+        }
+
+        public Task InviteCodeChanged(string? code)
+        {
+            recording.InviteChanges++;
+            return inner.InviteCodeChanged(code);
+        }
+
+        public Task Exit(ExitReason reason)
+        {
+            recording.Exits++;
+            return inner.Exit(reason);
+        }
+    }
+
+    private sealed class RecordingGroups(IGroupManager inner) : IGroupManager
+    {
+        public List<(string Connection, string Group)> Removals { get; } = [];
+
+        public Task AddToGroupAsync(
+            string connectionId,
+            string groupName,
+            CancellationToken cancellationToken = default
+        ) => inner.AddToGroupAsync(connectionId, groupName, cancellationToken);
+
+        public Task RemoveFromGroupAsync(
+            string connectionId,
+            string groupName,
+            CancellationToken cancellationToken = default
+        )
+        {
+            Removals.Add((connectionId, groupName));
+            return inner.RemoveFromGroupAsync(connectionId, groupName, cancellationToken);
+        }
+    }
+
     private sealed class JoinFailure : DbTransactionInterceptor, ISaveChangesInterceptor
     {
         public bool FailAppend { get; set; }
         public bool FailCommit { get; set; }
+        public bool FailAfterCommit { get; set; }
         public int CommitAttempts { get; private set; }
         public Func<Task>? BeforeRollback { get; set; }
+
+        public override Task TransactionCommittedAsync(
+            DbTransaction transaction,
+            TransactionEndEventData eventData,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (FailAfterCommit)
+            {
+                FailAfterCommit = false;
+                throw new PostgresException(
+                    "Injected lost acknowledgement.",
+                    "ERROR",
+                    "ERROR",
+                    PostgresErrorCodes.SerializationFailure
+                );
+            }
+            return Task.CompletedTask;
+        }
 
         public ValueTask<InterceptionResult<int>> SavingChangesAsync(
             DbContextEventData eventData,

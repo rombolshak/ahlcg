@@ -1,8 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { InputManagerService } from '@core/input-manager.service';
-import { GameMember, GamesService } from '@features/games/games.service';
-import { GameConnectionService, GameConnectionState, MemberState, MemberStateEvent } from '@features/games/session/game-connection.service';
+import { GameConnectionService, GameConnectionState, GameMember, MemberState, MemberStateEvent } from '@features/games/session/game-connection.service';
 import { getTranslocoModule } from '@testing/transloco.testing';
 import { NEVER, of, Subject } from 'rxjs';
 import { vi } from 'vitest';
@@ -64,8 +63,10 @@ describe('FixtureGameComponent', () => {
       imports: [FixtureGameComponent, getTranslocoModule()],
       providers: [
         provideZonelessChangeDetection(),
-        { provide: GameConnectionService, useValue: { state, inviteCode, connect, disconnect, execute, memberStateEvents: events.asObservable() } },
-        { provide: GamesService, useValue: { members, setMembersCount } },
+        {
+          provide: GameConnectionService,
+          useValue: { state, inviteCode, connect, disconnect, execute, members, setMembersCount, memberStateEvents: events.asObservable() },
+        },
         { provide: InputManagerService, useValue: { registerGlobal } },
       ],
     }).compileComponents();
@@ -130,7 +131,7 @@ describe('FixtureGameComponent', () => {
 
     expect(text('other-label')).toBe('Roland');
     expect(text('other-sign')).toBe('Positive');
-    expect(members).toHaveBeenCalledWith('game-1');
+    expect(members).toHaveBeenCalledWith();
   });
 
   it('should fall back to the anonymous label when the member has no name', async () => {
@@ -149,6 +150,19 @@ describe('FixtureGameComponent', () => {
     expect(members).toHaveBeenCalledTimes(2);
   });
 
+  it('should reload the names when the connection resumes', async () => {
+    await emit({ kind: 'reset', state: memberState(view) });
+    state.set({ status: 'connecting' });
+    await fixture.whenStable();
+    members.mockReturnValue(of<GameMember[]>([{ userId: 'user-2', userName: 'Daisy', isAnonymous: false, isOnline: true }]));
+
+    state.set({ status: 'connected' });
+    await fixture.whenStable();
+
+    expect(members).toHaveBeenCalledTimes(2);
+    expect(text('other-label')).toBe('Daisy');
+  });
+
   it('should retain the loaded names when only the member key order changes', async () => {
     // given
     await emit({ kind: 'reset', state: memberState({ ...view, others: { 'user-2': 'Positive', 'user-3': 'Zero' } }) });
@@ -158,7 +172,7 @@ describe('FixtureGameComponent', () => {
 
     // then
     expect(members).toHaveBeenCalledTimes(1);
-    expect(members).toHaveBeenCalledWith('game-1');
+    expect(members).toHaveBeenCalledWith();
   });
 
   it('should keep showing the known names while the members reload after a join', async () => {
@@ -223,7 +237,7 @@ describe('FixtureGameComponent', () => {
       (element('open-seat') as HTMLButtonElement).click();
 
       // then
-      expect(setMembersCount).toHaveBeenCalledWith('game-1', 3);
+      expect(setMembersCount).toHaveBeenCalledWith(3);
     });
 
     it('should close the open seats down to the current members', async () => {
@@ -235,7 +249,7 @@ describe('FixtureGameComponent', () => {
       (element('close-seats') as HTMLButtonElement).click();
 
       // then
-      expect(setMembersCount).toHaveBeenCalledWith('game-1', 2);
+      expect(setMembersCount).toHaveBeenCalledWith(2);
       expect(has('open-seat')).toBe(false);
     });
 

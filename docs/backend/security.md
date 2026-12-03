@@ -16,7 +16,7 @@ options.Cookie.SameSite = SameSiteMode.Lax;
 
 `SecurePolicy = Always` means the cookie is only sent over HTTPS. The frontend never reads or handles the cookie; there is no token storage anywhere in the client.
 
-**Authorization** — opt-in per route via `.RequireAuthorization()`; `GameHub` is `[Authorize]`. Anonymous and permanent accounts use the same membership model. Game endpoints and hub connection admission read `GameMember` rows; `Game.OwnerId` records provenance and grants no access. This protection is incomplete after admission: `GameEngine.Execute` checks offered actions in persisted state rather than current database membership. Member removal deletes the row before reconciliation and connection-group cleanup; a reconciliation failure can leave an admitted connection with stale action access. See [backend.md](backend.md#the-step-loop).
+**Authorization** — opt-in per route via `.RequireAuthorization()`; `GameHub` is `[Authorize]`. Anonymous and permanent accounts use the same membership model. Game endpoints and hub connection admission read `GameMember` rows; `Game.OwnerId` records provenance and grants no access. Every connect or reconnect checks SQL membership under the engine's game gate. Later game commands check admission for the server-bound game, user and connection ids under that same gate. Engine removal commits roster, capacity and irreversible history together, then revokes every tab before publication; queued commands from those tabs are refused. Account deletion and logout have a separate game-data policy gap ([#819](https://github.com/rombolshak/ahlcg/issues/819)); see [backend.md](backend.md#the-step-loop).
 
 **Password handling** — entirely ASP.NET Identity (hashing, verification, complexity defaults). No custom crypto.
 

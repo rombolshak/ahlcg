@@ -16,6 +16,7 @@ public sealed partial class GameSessions
     private const string InviteCodeAlphabet = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 
     private readonly ConcurrentDictionary<Guid, GameSession> _sessions = new();
+    private readonly ConcurrentDictionary<GameConnection, Action> _admissions = new();
     private readonly Histogram<int> _playersHistogram;
     private readonly Histogram<double> _durationHistogram;
     private readonly Func<string> _generateInviteCode;
@@ -141,6 +142,12 @@ public sealed partial class GameSessions
         return true;
     }
 
+    public bool Admit(GameConnection connection, Action abort) => _admissions.TryAdd(connection, abort);
+
+    public bool IsAdmitted(GameConnection connection) => _admissions.ContainsKey(connection);
+
+    public bool Revoke(GameConnection connection, out Action? abort) => _admissions.TryRemove(connection, out abort);
+
     public Guid? FindByInviteCode(string code)
     {
         foreach (var (gameId, session) in _sessions)
@@ -180,7 +187,12 @@ public sealed partial class GameSessions
             : TryClearInviteCode(gameId, observed, out result);
     }
 
-    private bool TryAssignInviteCode(Guid gameId, GameSession observed, out GameSession? result)
+    private bool TryAssignInviteCode(
+        Guid gameId,
+        GameSession observed,
+        out GameSession? result,
+        string? excludedCode = null
+    )
     {
         lock (_inviteCodeLock)
         {
@@ -188,7 +200,7 @@ public sealed partial class GameSessions
             do
             {
                 code = _generateInviteCode();
-            } while (FindByInviteCode(code) is not null);
+            } while (code == excludedCode || FindByInviteCode(code) is not null);
 
             var next = observed with { InviteCode = code };
             if (!_sessions.TryUpdate(gameId, next, observed))
@@ -219,15 +231,25 @@ public sealed partial class GameSessions
 
     public GameSession? RotateInviteCode(Guid gameId, int memberCount, int intendedPlayersCount)
     {
+        string? previousCode;
         while (true)
         {
             if (!_sessions.TryGetValue(gameId, out var observed))
                 return null;
+            previousCode = observed.InviteCode;
             if (TryClearInviteCode(gameId, observed, out _))
                 break;
         }
 
-        return SyncInviteCode(gameId, memberCount, intendedPlayersCount);
+        while (true)
+        {
+            if (!_sessions.TryGetValue(gameId, out var observed))
+                return null;
+            if (memberCount >= intendedPlayersCount)
+                return observed;
+            if (TryAssignInviteCode(gameId, observed, out var assigned, previousCode))
+                return assigned;
+        }
     }
 
     [LoggerMessage(LogLevel.Information, "Session for game {GameId} started")]

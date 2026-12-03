@@ -148,6 +148,36 @@ describe('GameConnectionService', () => {
     expect(fake.connection.stop).toHaveBeenCalledOnce();
   });
 
+  it('should keep the rejection when start resolves and the server closes after Exit', async () => {
+    const started = deferred<undefined>();
+    fake = createFakeConnection(started.promise);
+    factory.mockReturnValueOnce(fake.connection);
+    service.connect('game-1');
+
+    fake.triggerExit('NotAMember');
+    fake.triggerClose(new Error('closed'));
+    started.resolve(undefined);
+    await Promise.resolve();
+
+    expect(service.state()).toEqual({ status: 'disconnected', reason: 'server_rejected' });
+    expect(fake.invocations('GetState')).toBe(0);
+  });
+
+  it('should ignore lifecycle callbacks from a replaced connection', async () => {
+    service.connect('game-1');
+    const first = fake;
+    service.connect('game-2');
+    await Promise.resolve();
+
+    first.triggerReconnecting();
+    first.triggerReconnected();
+    first.triggerExit('NotAMember');
+    first.triggerClose(new Error('closed'));
+
+    expect(service.state()).toEqual({ status: 'connected' });
+    expect(fake.connection.stop).not.toHaveBeenCalled();
+  });
+
   it('should follow the invite code the server sends', () => {
     service.connect('game-1');
 
@@ -211,13 +241,13 @@ describe('GameConnectionService', () => {
     expect(service.state()).toEqual({ status: 'disconnected', reason: 'network_error' });
   });
 
-  it('should leave the state alone when the connection closes without an error', async () => {
+  it('should report a network error when the connection closes without an error', async () => {
     service.connect('game-1');
     await Promise.resolve();
 
     fake.triggerClose();
 
-    expect(service.state()).toEqual({ status: 'connected' });
+    expect(service.state()).toEqual({ status: 'disconnected', reason: 'network_error' });
   });
 
   it('should return to disconnected(initial) on disconnect', async () => {
@@ -296,6 +326,46 @@ describe('GameConnectionService', () => {
     const error = await new Promise<unknown>(resolve => service.execute('shared:inc').subscribe({ error: resolve }));
 
     expect(error).toBeInstanceOf(Error);
+  });
+
+  it('should get validated members over the hub', async () => {
+    service.connect('game-1');
+    const expected = [{ userId: 'u1', userName: 'Roland', isAnonymous: false, isOnline: true }];
+    fake.answer('GetMembers', expected);
+
+    const members = await new Promise<unknown>(resolve => service.members().subscribe(resolve));
+
+    expect(fake.connection.invoke).toHaveBeenCalledWith('GetMembers');
+    expect(members).toEqual(expected);
+  });
+
+  it('should reject a malformed members response', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    service.connect('game-1');
+    fake.answer('GetMembers', [{ userId: 'u1', isOnline: 'yes' }]);
+
+    const error = await new Promise<unknown>(resolve => service.members().subscribe({ error: resolve }));
+
+    expect(error).toBeDefined();
+  });
+
+  it('should surface a member command refusal', async () => {
+    service.connect('game-1');
+    fake.answer('SetMemberCount', 'BelowMemberCount');
+
+    const error = await new Promise<unknown>(resolve => service.setMembersCount(1).subscribe({ error: resolve }));
+
+    expect(fake.connection.invoke).toHaveBeenCalledWith('SetMemberCount', 1);
+    expect(error).toEqual(new Error('BelowMemberCount'));
+  });
+
+  it('should remove a member through the hub', async () => {
+    service.connect('game-1');
+    fake.answer('RemoveMember', null);
+
+    await new Promise<void>((resolve, reject) => service.removeMember('u2').subscribe({ complete: resolve, error: reject }));
+
+    expect(fake.connection.invoke).toHaveBeenCalledWith('RemoveMember', 'u2');
   });
 
   describe('state sync', () => {

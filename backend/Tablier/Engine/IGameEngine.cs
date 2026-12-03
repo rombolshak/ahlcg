@@ -15,11 +15,19 @@ internal interface IGameEngine
 
     Task<JoinGameResult> Join(string member, string code, CancellationToken ct = default);
 
-    Task SyncMembers(Guid gameId, CancellationToken ct = default);
+    Task<bool> Connect(GameConnection connection, Action abort, CancellationToken ct = default);
+
+    Task Disconnect(GameConnection connection);
+
+    Task<IReadOnlyList<MemberDto>?> GetMembers(GameConnection connection, CancellationToken ct = default);
+
+    Task<string?> RemoveMember(GameConnection connection, string member, CancellationToken ct = default);
+
+    Task<string?> SetMemberCount(GameConnection connection, int count, CancellationToken ct = default);
 
     /// <summary>Returns null when the member has no view in the game state.</summary>
-    Task<MemberState?> GetMemberState(Guid gameId, string member, CancellationToken ct = default);
+    Task<MemberState?> GetMemberState(GameConnection connection, CancellationToken ct = default);
 
     /// <summary>Returns null when the action was not committed and its optimistic result must be discarded.</summary>
-    Task<int?> Execute(Guid gameId, string member, string action, CancellationToken ct = default);
+    Task<int?> Execute(GameConnection connection, string action, CancellationToken ct = default);
 }

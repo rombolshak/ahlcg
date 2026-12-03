@@ -2,8 +2,7 @@ import { ChangeDetectionStrategy, Component, computed, DestroyRef, inject, input
 import { rxResource, takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import { DialogComponent } from '@core/dialog/dialog.component';
 import { InputManagerService } from '@core/input-manager.service';
-import { GameMember, GamesService } from '@features/games/games.service';
-import { GameConnectionService } from '@features/games/session/game-connection.service';
+import { GameConnectionService, GameMember } from '@features/games/session/game-connection.service';
 import { SettingsComponent } from '@features/settings/settings.component';
 import { finalize } from 'rxjs';
 import { FixtureGameStore } from './state/fixture-game.store';
@@ -40,7 +39,6 @@ const SIGN_CLASSES = { Negative: 'badge badge-error', Zero: 'badge badge-neutral
 export class FixtureGameComponent implements OnInit, OnDestroy {
   private readonly inputManager = inject(InputManagerService);
   private readonly connection = inject(GameConnectionService);
-  private readonly games = inject(GamesService);
   private readonly destroyRef = inject(DestroyRef);
   protected readonly store = inject(FixtureGameStore);
   private readonly settingsDialog = viewChild.required<DialogComponent>('settings');
@@ -74,9 +72,9 @@ export class FixtureGameComponent implements OnInit, OnDestroy {
   private readonly members = rxResource({
     params: () => {
       const others = this.othersKey();
-      return others === undefined ? undefined : { id: this.id(), others };
+      return others === undefined || this.connection.state().status !== 'connected' ? undefined : { id: this.id(), others };
     },
-    stream: ({ params }) => this.games.members(params.id),
+    stream: () => this.connection.members(),
   });
 
   private readonly names = linkedSignal<GameMember[] | undefined, Map<string, string | null>>({
@@ -133,8 +131,8 @@ export class FixtureGameComponent implements OnInit, OnDestroy {
 
   private setSeats(count: number): void {
     this.changingSeats.set(true);
-    this.games
-      .setMembersCount(this.id(), count)
+    this.connection
+      .setMembersCount(count)
       .pipe(
         finalize(() => {
           this.changingSeats.set(false);
