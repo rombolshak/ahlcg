@@ -19,7 +19,7 @@ Initiative → Project → Epic → Task → Sub-task
 
 `Bug` sits outside the ladder: a defect is a `Bug` at whatever depth it appears.
 
-Check the `Type` field:
+Use the parent's native `issueType.name` to choose the route:
 
 | Type | Decompose it? |
 | --- | --- |
@@ -37,10 +37,10 @@ Read the parent body and its `## Grooming` record. A current, explicitly approve
 ## 1. Understand the parent
 
 ```bash
-gh issue view $1 --json number,title,body,url
+gh issue view $1 --json number,title,body,state,url,issueType
 ```
 
-Read its ancestors too, if any, for inherited context.
+Read its ancestors too, if any, for inherited context. If the parent is closed, stop. If the native type is missing or outside the workflow taxonomy, confirm the intended type through `/groom $1` before proposing children. See `.claude/lib/project-status.md`.
 
 **Check whether it already has sub-issues.** If it does, stop and point the user at `/redecompose $1` — that command audits an existing breakdown, fills in thin child bodies, and preserves the content and comment history already on those issues. Creating a second parallel set of children here would leave a mess someone has to untangle by hand.
 
@@ -75,25 +75,24 @@ Good children:
 
 Watch for the work that is easy to forget: tests, user-visible strings (English `en.json` keys chosen through `/wording`, with their `en.context.json` notes), Storybook stories, docs updates, EF migrations.
 
-Set each child's `Type` exactly one level down from the parent: `Initiative`→`Project`, `Project`→`Epic`, `Epic`→`Task`, `Task`→`Sub-task`. Never skip a level — a `Project` whose children you want to call tasks needs an `Epic` in between, so propose the Epic. A child that is a defect is `Bug` regardless of depth.
+Set each child's native issue type exactly one level down from the parent: `Initiative`→`Project`, `Project`→`Epic`, `Epic`→`Task`, `Task`→`Sub-task`. Never skip a level — a `Project` whose children you want to call tasks needs an `Epic` in between, so propose the Epic. A child that is a defect is `Bug` regardless of depth.
 
-Present as a numbered list — title, one-line purpose, proposed `Type`, and which siblings block it. **Wait for approval.** Do not create anything yet; a wrong breakdown creates real issues on a real board that the user then has to clean up by hand.
+Present as a numbered list — title, one-line purpose, proposed native issue type, and which siblings block it. **Wait for approval.** Do not create anything yet; a wrong breakdown creates real issues on a real board that the user then has to clean up by hand.
 
 ## 5. Create them
 
 For each approved child, write a full body following `.claude/lib/issue-spec-template.md` — fold down the parent's context so the child stands alone. Then:
 
 ```bash
-gh issue create --title "<title>" --body-file <tmpfile> --parent $1
+gh issue create --title "<title>" --body-file <tmpfile> --parent $1 --type "<approved-type>"
 ```
 
 Use a temp file for the body (`$CLAUDE_JOB_DIR/tmp` or system temp) — never inline, because bodies contain backticks and newlines that will not survive shell quoting on Windows.
 
-`--parent` establishes the native sub-issue link, which is what feeds the board's hierarchy.
+`--parent` establishes the native sub-issue link. Verify the native type before setting Project fields, and follow `.claude/lib/project-status.md` if creation reports an error.
 
 Then, per `.claude/lib/project-status.md`, for each new issue:
-- add it to the project if `--parent` did not
-- set **Type** to the agreed value
+- find or add its Project item
 - set **Status → Proposed** (they are not ready to implement until groomed)
 - inherit **Priority** from the parent when it has one
 - leave **Iteration** unset — `/work` writes it when implementation actually starts. A child seeded with the parent's iteration at decompose time is a prediction, and it silently becomes wrong the moment the work slips.

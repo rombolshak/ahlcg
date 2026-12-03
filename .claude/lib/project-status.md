@@ -1,6 +1,26 @@
-# Setting a project field on an issue
+# Native issue types and Project fields
 
-Shared procedure. `/groom`, `/work`, `/ship`, and `/decompose` all reference this rather than restating it.
+Shared procedure for native issue types and Project fields. The issue type controls workflow routing. The Project tracks planning and delivery.
+
+## Native issue types
+
+Read the type and state directly from the issue:
+
+```bash
+gh issue view <n> --repo rombolshak/ahlcg --json state,issueType
+```
+
+Use `issueType.name` for routing and hierarchy decisions. When an open issue has an empty or unsupported type, ask for the intended type. On a failed native read, report the failure before taking any type-dependent action.
+
+Set the approved type on a new child with `gh issue create --type "<approved-type>"`. For an existing open issue, use:
+
+```bash
+gh issue edit <n> --repo rombolshak/ahlcg --type "<approved-type>"
+```
+
+Read back `issueType.name` before writing dependent Project fields. Apply type changes only to open issues. If a create or edit reports an error, read back the issue or the parent's sub-issues before retrying so a partial success does not create a duplicate.
+
+## Project field cache
 
 Read the active client's project-field cache: `.claude/project-fields.json` in Claude Code or `.codex/project-fields.json` in Codex. If it is missing, run `/project-bootstrap` in Claude Code or `$ai-workflow project-bootstrap` in Codex first; do not guess IDs or silently skip the status update.
 

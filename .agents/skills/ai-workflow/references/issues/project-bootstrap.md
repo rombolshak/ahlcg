@@ -25,7 +25,7 @@ gh project list --owner rombolshak --format json
 gh project field-list <number> --owner rombolshak --format json
 ```
 
-**4. Write `.codex/project-fields.json`** in this shape — every single-select option gets its ID recorded, because the status transitions in `$ai-workflow groom`, `$ai-workflow work`, and `$ai-workflow ship` need them:
+**4. Write `.codex/project-fields.json`** with the IDs for `Status`, `Priority`, and `Iteration`. Record the option IDs for the single-select fields you cache. Native issue types and issue-owned Severity are read from the issue or repository.
 
 ```json
 {
@@ -34,9 +34,7 @@ gh project field-list <number> --owner rombolshak --format json
   "projectId": "PVT_...",
   "fields": {
     "Status":   { "id": "PVTSSF_...", "options": { "Icebox": "abc123", "Proposed": "...", "Ready to dev": "...", "In progress": "...", "Review": "...", "Waiting deploy": "...", "Done": "..." } },
-    "Type":     { "id": "PVTSSF_...", "options": { "Initiative": "...", "Project": "...", "Epic": "...", "Task": "...", "Sub-task": "...", "Feature Request": "...", "Bug": "..." } },
     "Priority": { "id": "PVTSSF_...", "options": {} },
-    "Severity": { "id": "PVTSSF_...", "options": {} },
     "Iteration":{ "id": "PVTIF_...", "dataType": "ITERATION" }
   }
 }

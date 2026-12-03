@@ -12,7 +12,7 @@ Many issues in this repo start as a title and an empty body. Grooming is what ma
 ## 1. Gather context
 
 ```bash
-gh issue view $1 --json number,title,body,state,url
+gh issue view $1 --json number,title,body,state,url,issueType
 ```
 
 Then walk **up** the tree — a task inherits its epic's context, and that context should end up in the child rather than requiring a reader to climb the tree:
@@ -21,7 +21,7 @@ Then walk **up** the tree — a task inherits its epic's context, and that conte
 gh issue view $1 --json parent 2>/dev/null || gh api graphql -f query='
   query($owner:String!,$repo:String!,$number:Int!){
     repository(owner:$owner,name:$repo){
-      issue(number:$number){ parent { number title body } }
+      issue(number:$number){ parent { number title body issueType { name } } }
     }
   }' -F owner=rombolshak -F repo=ahlcg -F number=$1
 ```
@@ -68,7 +68,7 @@ Fold in the inherited context from the parent chain, and the user's answers from
 
 ## 6. Show it, then write it
 
-Include a `## Grooming` record in the proposed body with the spec date and unresolved decisions. Blocking questions about scope, acceptance criteria, or decomposition must be resolved before Ready to dev. Show the proposed body and **wait for approval**. It is going into a permanent, human-visible record — it should not appear on GitHub unreviewed.
+Include a `## Grooming` record in the proposed body with the spec date and unresolved decisions. Blocking questions about scope, acceptance criteria, or decomposition must be resolved before Ready to dev. For an open issue without a workflow type, propose a native type based on scope and parent depth alongside the body. Show the proposed body and **wait for approval** before writing it to GitHub. Obtain explicit approval for any type change.
 
 On approval:
 
@@ -78,9 +78,7 @@ gh issue edit $1 --body-file <tmpfile>
 
 Write the body via a temp file in `$CLAUDE_JOB_DIR/tmp` (or the system temp dir) — never inline in the shell, since bodies contain backticks, quotes, and newlines that will not survive argument quoting on Windows.
 
-The approved body now contains its `## Grooming` record; do not add unreviewed decisions after writing it. An unresolved decision that changes scope, acceptance criteria, or decomposition is blocking; keep Status Proposed and return to the interview instead of marking it ready. Re-groom materially changed specs. Then set **Status → Ready to dev** following `.claude/lib/project-status.md`.
-
-If the issue's `Type` field is unset, suggest one based on its scope and depth in the tree, but ask before setting it — type drives the user's board layout.
+The approved body now contains its `## Grooming` record; do not add unreviewed decisions after writing it. An unresolved decision that changes scope, acceptance criteria, or decomposition is blocking; keep Status Proposed and return to the interview instead of marking it ready. Re-groom materially changed specs. For an open issue, apply any approved native type change using `.claude/lib/project-status.md`. If that type change fails verification, report it before advancing Status. Otherwise set **Status → Ready to dev** using the same procedure.
 
 If grooming surfaced a real ordering constraint — this cannot start until something else lands — propose the dependency and, on approval, record it per `.claude/lib/issue-dependencies.md`. Only genuine blockers; see the rules there.
 

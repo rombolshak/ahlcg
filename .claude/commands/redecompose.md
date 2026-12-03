@@ -19,8 +19,10 @@ Read the parent body and its `## Grooming` record. A current, explicitly approve
 ## 1. Read the whole subtree
 
 ```bash
-gh issue view $1 --json number,title,body,state,url --comments
+gh issue view $1 --json number,title,body,state,url,issueType --comments
 ```
+
+If the parent is closed, stop. Apply the same native type rules as decompose to determine whether the issue can have children and which type belongs at the next level. If the parent lacks a workflow type, confirm it through `/groom $1` before proposing changes.
 
 Then the children:
 
@@ -29,7 +31,7 @@ gh api graphql -f query='
   query($o:String!,$r:String!,$n:Int!,$cursor:String){
     repository(owner:$o,name:$r){
       issue(number:$n){
-        subIssues(first:50,after:$cursor){ totalCount pageInfo{ hasNextPage endCursor } nodes{ number title state body } }
+        subIssues(first:50,after:$cursor){ totalCount pageInfo{ hasNextPage endCursor } nodes{ number title state body issueType { name } } }
       }
     }
   }' -F o=rombolshak -F r=ahlcg -F n=$1
@@ -52,7 +54,7 @@ Read `docs/architecture.md` and the docs for the areas involved, then look at th
 - **Already done?** The work may have landed under a different issue. Check the code before assuming a child is outstanding.
 - **Obsolete?** The design may have moved on since it was written.
 - **Wrong altitude?** Too big to implement in one branch, or so small it should merge into a sibling.
-- **Wrong level?** The hierarchy is `Initiative → Project → Epic → Task → Sub-task`, one step at a time. A `Task` sitting directly under a `Project` is a level skip — propose the missing `Epic` as a verdict, do not just relabel the child.
+- **Wrong level?** Check the native types against `Initiative → Project → Epic → Task → Sub-task`. A `Task` directly under a `Project` needs a structural change such as an intermediate `Epic`. A defect can have type `Bug` at any depth.
 - **Overlapping?** Two children that would touch the same files in conflicting ways.
 - **Missing?** Work the parent implies that no child covers — tests, translations, Storybook stories, migrations, docs.
 - **Mis-ordered?** A `Blocked by` edge pointing at something already closed, or an ordering the code has since contradicted. Also the reverse: two children that clearly must land in an order nobody recorded.
@@ -69,7 +71,7 @@ Where a child carries hand-written body text or a comment thread, treat that as 
 
 ## 4. Propose, then wait
 
-Present a table: every existing child, and one of —
+Present a table with each existing child's native type and verdict. Include the proposed native type for each new issue and each open issue that needs a type change.
 
 | Verdict | Meaning |
 | --- | --- |
@@ -95,7 +97,7 @@ List proposed dependency changes separately — edges to add, and edges to remov
 - Follow `.claude/lib/issue-spec-template.md` for the structure.
 - Write via a temp file (`$CLAUDE_JOB_DIR/tmp` or system temp): `gh issue edit <n> --body-file <tmpfile>`. Never inline — bodies contain backticks and newlines that will not survive shell quoting on Windows.
 
-**New children:** `gh issue create --title "..." --body-file <tmpfile> --parent $1`
+**New children:** `gh issue create --title "..." --body-file <tmpfile> --parent $1 --type "<approved-type>"`. Verify the native type before setting Project fields, and follow `.claude/lib/project-status.md` if creation reports an error.
 
 **Splits:** create the replacements, then close the original with a comment naming them. Do not silently repurpose the original issue into one of its own children — the history becomes unreadable.
 
@@ -103,11 +105,12 @@ List proposed dependency changes separately — edges to add, and edges to remov
 
 **Merges:** move the content into the surviving sibling first, then close the absorbed one with a comment pointing at it.
 
-Then set fields per `.claude/lib/project-status.md`:
+Apply approved retypes to existing open children with `gh issue edit <n> --type "<approved-type>"`. Verify each native type before applying its Project updates.
+
+For approved children that are still open, set the Project fields per `.claude/lib/project-status.md`:
 
 - children with a real spec body → **Status: Ready to dev**
 - children still thin, or only structurally agreed → **Status: Proposed**
-- `Type` exactly one level below the parent (`Initiative`→`Project`, `Project`→`Epic`, `Epic`→`Task`, `Task`→`Sub-task`); `Bug` for defects at any depth. Never skip a level — a `Task` directly under a `Project` is wrong, and an old breakdown that did it needs an `Epic` proposed in step 4, not a quiet retype
 - inherit `Priority` from the parent where it has one and the child does not
 - leave `Iteration` alone — `/work` owns it, and sets it when implementation starts
 
