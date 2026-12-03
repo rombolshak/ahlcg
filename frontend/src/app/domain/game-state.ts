@@ -25,8 +25,8 @@ function validateEntity(
       path: path,
       problem: `${entityType.toString()} '${id}' does not exists in gameEntities.`,
     });
-  if (entityType instanceof Array) {
-    if (!entityType.find(v => v === gameEntities[id]?.cardType))
+  if (Array.isArray(entityType)) {
+    if (!entityType.some(v => v === gameEntities[id]?.cardType))
       return ctx.reject({
         path: path,
         expected: entityType.join(' or '),
@@ -158,12 +158,12 @@ function validateConnections(
 ) {
   return state.scenarioMap.connections.reduce((result, connection, index) => {
     if (!result) return result;
-    if (!state.scenarioMap.places.find(p => p.location === connection.from))
+    if (!state.scenarioMap.places.some(p => p.location === connection.from))
       return ctx.reject({
         path: ['scenarioMap', 'connections', index.toString(), 'from'],
         problem: `place ${connection.from} is not specified in map`,
       });
-    if (!state.scenarioMap.places.find(p => p.location === connection.to))
+    if (!state.scenarioMap.places.some(p => p.location === connection.to))
       return ctx.reject({
         path: ['scenarioMap', 'connections', index.toString(), 'to'],
         problem: `place ${connection.to} is not specified in map`,

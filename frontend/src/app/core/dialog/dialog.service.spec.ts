@@ -83,7 +83,7 @@ describe('DialogService', () => {
     TestBed.tick();
 
     expect(second).toBe(first);
-    expect(document.querySelectorAll('ah-test-dialog-content').length).toBe(1);
+    expect(document.querySelectorAll('ah-test-dialog-content')).toHaveLength(1);
   });
 
   it('should tear down and clear the map when the dialog closes without a result, so a later open() is fresh', () => {
@@ -117,7 +117,7 @@ describe('DialogService', () => {
     });
     TestBed.tick();
 
-    expect(document.querySelectorAll('dialog').length).toBe(1);
+    expect(document.querySelectorAll('dialog')).toHaveLength(1);
 
     document.querySelector('button')?.click();
     TestBed.tick();

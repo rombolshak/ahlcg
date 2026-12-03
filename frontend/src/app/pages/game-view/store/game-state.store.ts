@@ -93,10 +93,8 @@ export const GameStateStore = signalStore(
   })),
   withComputed(store => ({
     currentInvestigator: computed(() => {
-      if (!store.gameState()) return null;
-      // eslint-disable-next-line
-      const id = store.gameState()!.currentInvestigator;
-      return store.getInvestigator(id);
+      const state = store.gameState();
+      return state ? store.getInvestigator(state.currentInvestigator) : null;
     }),
   })),
   withMethods(store => ({

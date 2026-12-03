@@ -149,6 +149,18 @@ describe('FixtureGameComponent', () => {
     expect(members).toHaveBeenCalledTimes(2);
   });
 
+  it('should retain the loaded names when only the member key order changes', async () => {
+    // given
+    await emit({ kind: 'reset', state: memberState({ ...view, others: { 'user-2': 'Positive', 'user-3': 'Zero' } }) });
+
+    // when
+    await emit({ kind: 'reset', state: memberState({ ...view, others: { 'user-3': 'Zero', 'user-2': 'Positive' } }) });
+
+    // then
+    expect(members).toHaveBeenCalledTimes(1);
+    expect(members).toHaveBeenCalledWith('game-1');
+  });
+
   it('should keep showing the known names while the members reload after a join', async () => {
     await emit({ kind: 'reset', state: memberState(view) });
     members.mockReturnValue(NEVER);

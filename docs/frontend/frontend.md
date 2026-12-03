@@ -128,6 +128,6 @@ Tailwind CSS 4 via `@tailwindcss/postcss`, plus daisyUI 5. `src/styles.css` impo
 
 ## Storybook
 
-Storybook 10 with `@storybook/angular-vite` and `zoneless: true`, config in `.storybook/`. `preview.ts` provides `getStoryTranslocoModule()` (from `@testing/story-translations`) and `provideHttpClient()` globally, so stories render translated text without extra setup.
+Storybook 11 with `@storybook/angular-vite` and `zoneless: true`, config in `.storybook/`. `preview.ts` provides `getStoryTranslocoModule()` (from `@testing/story-translations`) and `provideHttpClient()` globally, so stories render translated text without extra setup.
 
 The preview must not import any scope's `en.json`: Chromatic TurboSnap retakes every story when anything `preview.ts` reaches changes. Instead, a Storybook-only Vite plugin in `main.ts` makes each `i18n/scope.ts` register its own `en.json`, so a string change retakes only the stories rendering that scope. The card, trait and campaign fixture strings stay in the preview; they rarely change. Stories sit next to their component as `{name}.stories.ts` and are excluded from Sonar coverage. Chromatic runs them for visual regression in CI.

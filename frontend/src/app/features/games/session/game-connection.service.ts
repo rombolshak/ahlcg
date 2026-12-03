@@ -202,7 +202,7 @@ export class GameConnectionService {
   }
 
   private drainBuffer(connection: HubConnection, hasState: boolean): void {
-    const pending = this.buffer.sort((a, b) => a.version - b.version);
+    const pending = this.buffer.toSorted((a, b) => a.version - b.version);
     this.buffer = [];
     if (!hasState) return;
 
