@@ -38,7 +38,7 @@
         <PackageReference Include="Aspire.StackExchange.Redis" Version="17.0.0" />
         <PackageReference Include="AspNetCore.SignalR.OpenTelemetry" Version="1.8.0" />
         <PackageReference Include="JetBrains.Annotations" Version="2026.2.0" />
-        <PackageReference Include="JsonPatch.Net" Version="5.1.0" />
+        <PackageReference Include="JsonPatch.Net" Version="5.1.1" />
         <PackageReference Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="11.0.0" />
         <PackageReference Include="Microsoft.AspNetCore.OpenApi" Version="11.0.0" />
         <!-- Held on 2.x: Microsoft.AspNetCore.OpenApi 10.0.x targets OpenAPI.NET v2, and its
