@@ -1,6 +1,7 @@
 name: Task
 description: A single implementable piece of work — one branch, one PR.
 title: "<short imperative title>"
+type: Task
 body:
   - type: markdown
     attributes:

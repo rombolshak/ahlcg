@@ -6,18 +6,6 @@
   "projectTitle": "Arkham Horror",
   "projectUrl": "https://github.com/users/rombolshak/projects/1",
   "fields": {
-    "Type": {
-      "id": "PVTSSF_lAHOABg7ac4AxHlWzgvEd94",
-      "options": {
-        "Bug": "0830d967",
-        "Feature Request": "e392542a",
-        "Sub-task": "485bd0a8",
-        "Task": "4442fba7",
-        "Epic": "53213981",
-        "Project": "e81a225c",
-        "Initiative": "9f68114f"
-      }
-    },
     "Status": {
       "id": "PVTSSF_lAHOABg7ac4AxHlWzgnR_Ec",
       "options": {
@@ -37,15 +25,6 @@
         "P2": "da944a9c",
         "P3": "c3b7c203",
         "P4": "a18ade14"
-      }
-    },
-    "Severity": {
-      "id": "PVTSSF_lAHOABg7ac4AxHlWzgo260w",
-      "options": {
-        "S0": "89d441a1",
-        "S1": "289353a7",
-        "S2": "13d1f8b9",
-        "S3": "68f9aea7"
       }
     },
     "Iteration": {

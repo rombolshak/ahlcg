@@ -66,6 +66,8 @@ The agent definitions remain in the host's conventional flat discovery directory
 
 ## Issue types
 
+The workflow reads and sets the native GitHub issue type. Severity is a native issue field pinned to `Bug`. See `.claude/lib/project-status.md` for the commands.
+
 The board hierarchy is five levels deep, and every parent/child edge moves exactly one level:
 
 ```
@@ -150,7 +152,7 @@ Codex equivalents:
 
 ## Setup
 
-1. `gh` CLI installed and authenticated **with project scope**:
+1. Install a `gh` CLI version that supports `issueType` in `gh issue view --json` and `--type` on both `gh issue create` and `gh issue edit`. Authenticate with project scope for Project field writes.
    ```
    gh auth refresh -s project
    ```

@@ -10,7 +10,7 @@ If a configured role/model is unavailable, finish independent preparation and re
 
 ## 1. Validate, audit, and explore
 
-Read the issue, ancestors, and native dependencies using `.claude/lib/issue-dependencies.md`. Only Task, Sub-task, and Bug are actionable. Route larger types to decompose and thin specs to groom. Stop on open blockers; ask whether a disputed edge is stale instead of ignoring it.
+Read the issue, its native `issueType.name` and state, ancestors, and native dependencies using `.claude/lib/project-status.md` and `.claude/lib/issue-dependencies.md`. Only open issues of type `Task`, `Sub-task`, or `Bug` can enter implementation. Stop on an unset or unsupported type and direct the user to grooming to confirm the intended type. Route `Initiative`, `Project`, and `Epic` to decomposition. Route `Feature Request` to decomposition or an approved retype during grooming. Route thin specs to grooming. Stop on open blockers and ask whether a disputed edge is stale.
 
 Delegate the full issue and inherited context to `issue-auditor`. Show material stale, wrong, or unverifiable claims. Explore the real affected code and neighboring implementations, starting at `docs/README.md` and `docs/architecture.md`; read frontend conventions for frontend changes. Plan against verified code. If acceptance criteria cannot be fulfilled as written, return to the human for grooming.
 
