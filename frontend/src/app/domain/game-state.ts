@@ -26,7 +26,7 @@ function validateEntity(
       problem: `${entityType.toString()} '${id}' does not exists in gameEntities.`,
     });
   if (Array.isArray(entityType)) {
-    if (!entityType.some(v => v === gameEntities[id]?.cardType))
+    if (!entityType.includes(gameEntities[id].cardType))
       return ctx.reject({
         path: path,
         expected: entityType.join(' or '),
