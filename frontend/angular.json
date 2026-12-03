@@ -103,7 +103,6 @@
             "configDir": ".storybook",
             "browserTarget": "ahlcg:build",
             "styles": ["src/styles.css"],
-            "compodoc": false,
             "port": 6006,
             "zoneless": true
           }
@@ -114,7 +113,6 @@
             "configDir": ".storybook",
             "browserTarget": "ahlcg:build",
             "styles": ["src/styles.css"],
-            "compodoc": false,
             "outputDir": "storybook-static",
             "zoneless": true,
             "statsJson": true

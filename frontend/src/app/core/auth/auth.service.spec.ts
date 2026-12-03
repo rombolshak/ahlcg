@@ -36,7 +36,7 @@ describe('AuthService', () => {
 
     service.loginAnonymously();
 
-    http.expectNone('/api/auth/loginAnonymously');
+    expect(http.match('/api/auth/loginAnonymously')).toHaveLength(0);
   });
 
   it('should POST to loginAnonymously and refresh currentUser', () => {

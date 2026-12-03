@@ -5,7 +5,7 @@ import { catchError, of, throwError } from 'rxjs';
 
 @Service()
 export class TranslocoHttpLoader implements TranslocoLoader {
-  private http = inject(HttpClient);
+  private readonly http = inject(HttpClient);
 
   getTranslation(lang: string) {
     // Every chrome string now lives in a scope, so a bare language — no `/` — is the root that

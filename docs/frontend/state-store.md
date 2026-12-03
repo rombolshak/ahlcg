@@ -66,7 +66,7 @@ Rejections use `ctx.reject({ path, problem })` (or `expected`/`actual`), so vali
 
 ## Animations
 
-GSAP with the Flip plugin, registered once at module load in the store file. `package.json` requests GSAP `^3.15.0`. A stale `@ts-ignore` mentioning 3.14.2 currently sits above the `Act` import, not the Flip import; it is not evidence that Flip still needs a suppression.
+GSAP with the Flip plugin, registered once at module load in the store file. `package.json` requests GSAP `^3.15.1`. A stale `@ts-ignore` mentioning 3.14.2 currently sits above the `Act` import, not the Flip import; it is not evidence that Flip still needs a suppression.
 
 Only `ah-investigator-avatar` elements are currently animated, for 2s with `power2.inOut`. To animate more, widen the `targets` selector in `updateState`. To debug a state transition without motion, comment out the `Flip.from` call.
 

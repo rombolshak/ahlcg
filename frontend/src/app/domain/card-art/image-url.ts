@@ -1,14 +1,12 @@
 import { AssetSlot, Faction, PlayerCardType, SkillType } from '@domain/entities/player-card.model';
 
 type CardTemplateType = PlayerCardType | 'investigator-details';
-type SetName = string;
-type SetIndex = string;
 type SimpleOverlayType = 'clue' | 'resource' | 'doom' | 'health' | 'sanity';
 
 export type ImageDescriptor =
   | ['card-template', CardTemplateType, Faction]
-  | ['illustration' | 'mini-illustration' | 'investigator', SetName, SetIndex]
-  | ['set-icon', SetName]
+  | ['illustration' | 'mini-illustration' | 'investigator', setName: string, setIndex: string]
+  | ['set-icon', setName: string]
   | ['card-overlay', SimpleOverlayType]
   | ['card-overlay', 'skill', 'icon', SkillType]
   | ['card-overlay', 'skill', 'box', Faction]

@@ -64,7 +64,11 @@ export class FixtureGameComponent implements OnInit, OnDestroy {
 
   private readonly othersKey = computed(() => {
     const view = this.store.viewModel();
-    return view ? Object.keys(view.others).sort().join(',') : undefined;
+    return view
+      ? Object.keys(view.others)
+          .toSorted((a, b) => a.localeCompare(b))
+          .join(',')
+      : undefined;
   });
 
   private readonly members = rxResource({
