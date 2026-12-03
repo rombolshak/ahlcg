@@ -117,7 +117,7 @@ public class GameHistoryMigrationTests(AppFixture fixture)
         {
             var version = index + 1;
             var checkpoint = checkpoints[index];
-            await db.Database.ExecuteSqlInterpolatedAsync(
+            await db.Database.ExecuteSqlAsync(
                 $$"""
                 INSERT INTO "GameSteps" ("GameId", "Version", "Patch", "Checkpoint", "IsIrreversible", "IsBaseline")
                 VALUES ({{game.Id}}, {{version}}, '[{"op":"replace","path":"/random/0","value":23}]'::jsonb, {{checkpoint}}, false, false)
