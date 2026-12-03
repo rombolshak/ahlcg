@@ -47,12 +47,7 @@ const config: StorybookConfig = {
   stories: ['../src/**/*.mdx', '../src/**/*.stories.@(js|jsx|mjs|ts|tsx)'],
   staticDirs: ['../public'],
   addons: ['@storybook/addon-vitest', '@storybook/addon-a11y'],
-  framework: {
-    name: '@storybook/angular-vite',
-    options: {
-      compodoc: false,
-    },
-  },
+  framework: '@storybook/angular-vite',
   viteFinal: viteConfig => ({
     ...viteConfig,
     plugins: [...(viteConfig.plugins ?? []), registerScopeTranslations()],

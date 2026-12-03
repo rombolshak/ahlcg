@@ -1,4 +1,4 @@
-import { ChangeDetectionStrategy, Component, computed, inject, input } from '@angular/core';
+import { ChangeDetectionStrategy, Component, computed, DOCUMENT, inject, input } from '@angular/core';
 import { GameMap } from '@domain/game-map.model';
 import { ConnectionPointsService } from './connection-points.service';
 
@@ -11,12 +11,13 @@ import { ConnectionPointsService } from './connection-points.service';
 })
 export class LocationsConnectionComponent {
   private readonly connectionsService = inject(ConnectionPointsService);
+  private readonly document = inject(DOCUMENT);
 
-  readonly map = input.required<GameMap>();
-  readonly from = input.required<string>();
-  readonly to = input.required<string>();
-  readonly fromColor = input<string | undefined>('var(--color-stone-700)');
-  readonly toColor = input<string | undefined>('var(--color-stone-700)');
+  public readonly map = input.required<GameMap>();
+  public readonly from = input.required<string>();
+  public readonly to = input.required<string>();
+  public readonly fromColor = input<string | undefined>('var(--color-stone-700)');
+  public readonly toColor = input<string | undefined>('var(--color-stone-700)');
 
   private readonly options = {
     horizontalStep: 0.25,
@@ -25,22 +26,21 @@ export class LocationsConnectionComponent {
   };
 
   protected readonly connection = computed(() => {
-    // захватываем map(), чтоб срабатывала перерисовка при изменении позиции локации
-    const location = this.map().places.find(p => p.location === this.from() || p.location === this.to());
+    const hasLocation = this.map().places.some(p => p.location === this.from() || p.location === this.to());
 
-    if (!location) {
+    if (!hasLocation) {
       console.debug(`No location found for location ${this.from()} or ${this.to()}`);
     }
 
-    const startElement = document.querySelector(this.from());
-    const endElement = document.querySelector(this.to());
+    const startElement = this.document.querySelector(this.from());
+    const endElement = this.document.querySelector(this.to());
 
     if (!(startElement instanceof HTMLElement)) {
-      throw new Error('Could not find element by selector ' + this.from());
+      throw new TypeError('Could not find element by selector ' + this.from());
     }
 
     if (!(endElement instanceof HTMLElement)) {
-      throw new Error('Could not find element by selector ' + this.to());
+      throw new TypeError('Could not find element by selector ' + this.to());
     }
 
     const [from, to] = this.connectionsService.getConnectors(startElement, endElement);

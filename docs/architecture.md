@@ -36,7 +36,7 @@ Aspire injects `services__apiservice__http__0` into the frontend process. `front
 
 | Frontend | | Backend | |
 | --- | --- | --- | --- |
-| Angular | 22.2.x (zoneless, standalone) | .NET | 11.0 |
+| Angular | 22.3.x (zoneless, standalone) | .NET | 11.0 |
 | State | `@ngrx/signals` | Web | ASP.NET Core Minimal APIs |
 | Validation | arktype | Auth | ASP.NET Identity, cookie sessions |
 | Patching | `rfc6902` + `immer` | ORM | EF Core 10.0 + Npgsql |
@@ -44,7 +44,7 @@ Aspire injects `services__apiservice__http__0` into the frontend process. `front
 | Styling | Tailwind CSS 4 + daisyUI 5 | Docs | OpenAPI + Scalar (dev only) |
 | i18n | Transloco | Telemetry | OpenTelemetry via `Ahlcg.ServiceDefaults` |
 | Tests | Vitest + happy-dom | Tests | xUnit + Moq + coverlet; Aspire.Hosting.Testing (integration) |
-| Components | Storybook 10 + Chromatic | Orchestration | .NET Aspire (dev only) |
+| Components | Storybook 11 + Chromatic | Orchestration | .NET Aspire (dev only) |
 | Errors | Bugsnag | | |
 
 Other notable frontend deps: `@panzoom/panzoom` (board pan/zoom), `vanilla-jsoneditor` (debug panel), `deep-object-diff` (settings), `@toolwind/anchors` (CSS anchor positioning).

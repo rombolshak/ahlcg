@@ -18,7 +18,7 @@ export function provideUserPreferencesService(): Provider {
       provide: DEFAULT_SETTINGS,
       useFactory: (transloco: TranslocoService) => {
         const available = transloco.getAvailableLangs();
-        const preferred = navigator.languages.find(lang => available.findIndex(a => (typeof a === 'string' ? a === lang : a.id === lang)) !== -1);
+        const preferred = navigator.languages.find(lang => available.some(a => (typeof a === 'string' ? a === lang : a.id === lang)));
 
         return userPreferences.assert({
           lang: preferred ?? transloco.getDefaultLang(),
