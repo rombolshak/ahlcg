@@ -8,7 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Tablier.Auth;
 using Tablier.Data;
 using Tablier.Engine;
-using Tablier.Engine.Execution;
+using Tablier.Engine.Execution.Contracts;
 
 namespace Tablier.Games;
 

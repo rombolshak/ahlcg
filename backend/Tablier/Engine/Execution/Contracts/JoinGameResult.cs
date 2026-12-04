@@ -1,6 +1,6 @@
 using Tablier.Data;
 
-namespace Tablier.Engine.Execution;
+namespace Tablier.Engine.Execution.Contracts;
 
 internal union JoinGameResult(JoinGameResult.Joined, JoinGameResult.UnusableInvite, JoinGameResult.GameFull)
 {
