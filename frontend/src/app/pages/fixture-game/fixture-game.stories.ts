@@ -1,5 +1,4 @@
 import { signal } from '@angular/core';
-import { GamesService } from '@features/games/games.service';
 import { GameConnectionService, MemberState, MemberStateEvent } from '@features/games/session/game-connection.service';
 import { Meta, moduleMetadata, StoryObj } from '@storybook/angular-vite';
 import { NEVER, Observable, of } from 'rxjs';
@@ -30,11 +29,6 @@ const withEvents = (events: Observable<MemberStateEvent>, inviteCode: string | n
           disconnect: () => undefined,
           execute: () => NEVER,
           memberStateEvents: events,
-        },
-      },
-      {
-        provide: GamesService,
-        useValue: {
           members: () =>
             of([
               { userId: 'user-2', userName: 'Roland', isAnonymous: false, isOnline: true },

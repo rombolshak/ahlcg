@@ -361,6 +361,21 @@ public class GameSessionsTests
     }
 
     [Fact]
+    public void RotateInviteCode_GeneratorRepeatsOldCode_RejectsIt()
+    {
+        var codes = new Queue<string>(["OLD123", "OLD123", "NEW123"]);
+        var sessions = CreateSessions(codes.Dequeue);
+        var gameId = Guid.NewGuid();
+        sessions.Join(gameId, UserA, "conn-1", FixedStart);
+        sessions.SyncInviteCode(gameId, memberCount: 1, intendedPlayersCount: 2);
+
+        var session = sessions.RotateInviteCode(gameId, memberCount: 1, intendedPlayersCount: 2);
+
+        Assert.Equal("NEW123", session!.InviteCode);
+        Assert.Null(sessions.FindByInviteCode("OLD123"));
+    }
+
+    [Fact]
     public void RotateInviteCode_SeatsNowFull_ClearsTheCode()
     {
         var sessions = CreateSessions();

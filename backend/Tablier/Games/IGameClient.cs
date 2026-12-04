@@ -1,4 +1,3 @@
-using System.Text.Json.Nodes;
 using Json.Patch;
 
 namespace Tablier.Games;
@@ -8,8 +7,6 @@ public enum ExitReason
 {
     NotAMember,
 }
-
-public sealed record MemberState(int Version, JsonNode View, IReadOnlyDictionary<string, JsonPatch> Actions);
 
 public sealed record StateChange(int Version, JsonPatch ViewPatch, IReadOnlyDictionary<string, JsonPatch> Actions);
 #pragma warning restore MA0048

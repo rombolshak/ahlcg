@@ -2,7 +2,6 @@ using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
-using Tablier.Data;
 using Tablier.Games;
 
 namespace Ahlcg.ApiService.IntegrationTests.Fixture;
@@ -45,22 +44,6 @@ internal static class HubTestSupport
         var dto = await response.Content.ReadFromJsonAsync<GameEndpoints.GameDto>(JsonSerializerOptions.Web);
         Assert.NotNull(dto);
         return dto.Id;
-    }
-
-    public static async Task AddMembership(AppFixtureBase fixture, Guid gameId, string userId)
-    {
-        await using var db = fixture.CreateDbContext();
-        var now = DateTimeOffset.UtcNow;
-        db.GameMembers.Add(
-            new GameMember
-            {
-                GameId = gameId,
-                UserId = userId,
-                JoinedAt = now,
-                LastPlayedAt = now,
-            }
-        );
-        await db.SaveChangesAsync();
     }
 
     public static Task<T> AwaitWithTimeout<T>(Task<T> task) => task.WaitAsync(TimeSpan.FromSeconds(15));

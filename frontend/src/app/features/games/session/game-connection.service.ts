@@ -12,6 +12,10 @@ const exitReason = type("'NotAMember'");
 const pingTimestamp = type('string.date.parse');
 const committedVersion = type('number.integer | null');
 const inviteCode = type('string | null');
+const gameMember = type({ userId: 'string', userName: 'string | null', isAnonymous: 'boolean', isOnline: 'boolean' });
+const gameMembers = gameMember.array();
+const memberCommandResult = type("'NotAMember' | 'LastMember' | 'BelowMemberCount' | null");
+export type GameMember = typeof gameMember.infer;
 
 const operation = type({ op: "'add' | 'replace' | 'test'", path: 'string', value: 'unknown' })
   .or({ op: "'remove'", path: 'string' })
@@ -59,16 +63,20 @@ export class GameConnectionService {
     this.gameId = gameId;
 
     connection.onreconnecting(() => {
+      if (this.connection !== connection) return;
       this._state.set({ status: 'connecting' });
     });
     connection.onreconnected(() => {
+      if (this.connection !== connection) return;
       this._state.set({ status: 'connected' });
       this.resync(connection);
     });
-    connection.onclose(error => {
-      if (error) this.close('network_error');
+    connection.onclose(() => {
+      if (this.connection !== connection) return;
+      this.close('network_error');
     });
     connection.on('Exit', (reason: unknown) => {
+      if (this.connection !== connection) return;
       const validated = exitReason(reason);
       if (validated instanceof ArkErrors) {
         console.error('Invalid exit reason', validated.summary);
@@ -104,10 +112,12 @@ export class GameConnectionService {
     this._state.set({ status: 'connecting' });
     connection.start().then(
       () => {
+        if (this.connection !== connection) return;
         this._state.set({ status: 'connected' });
         this.resync(connection);
       },
       () => {
+        if (this.connection !== connection) return;
         this.close('network_error');
       },
     );
@@ -147,6 +157,44 @@ export class GameConnectionService {
         }
 
         return validated;
+      }),
+    );
+  }
+
+  public members(): Observable<GameMember[]> {
+    const connection = this.connection;
+    if (!connection) return throwError(() => new Error('Cannot get members without an active connection.'));
+    return from(connection.invoke<unknown>('GetMembers')).pipe(
+      map(response => {
+        const members = gameMembers(response);
+        if (members instanceof ArkErrors) {
+          console.error('Invalid game members response', members.summary);
+          return members.throw();
+        }
+        return members;
+      }),
+    );
+  }
+
+  public removeMember(userId: string): Observable<void> {
+    return this.memberCommand('RemoveMember', userId);
+  }
+
+  public setMembersCount(count: number): Observable<void> {
+    return this.memberCommand('SetMemberCount', count);
+  }
+
+  private memberCommand(method: string, argument: string | number): Observable<void> {
+    const connection = this.connection;
+    if (!connection) return throwError(() => new Error('Cannot change members without an active connection.'));
+    return from(connection.invoke<unknown>(method, argument)).pipe(
+      map(response => {
+        const result = memberCommandResult(response);
+        if (result instanceof ArkErrors) {
+          console.error('Invalid member command response', result.summary);
+          return result.throw();
+        }
+        if (result !== null) throw new Error(result);
       }),
     );
   }
@@ -215,8 +263,9 @@ export class GameConnectionService {
     this.lastVersion = null;
     this.syncing = false;
     this.buffer = [];
-    void this.connection?.stop();
+    const connection = this.connection;
     this.connection = undefined;
+    void connection?.stop();
     this.gameId = undefined;
     this._inviteCode.set(null);
     this._state.set({ status: 'disconnected', reason });

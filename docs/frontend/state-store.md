@@ -10,7 +10,7 @@
 - A successful execute response records the committed version. Reconciliation drops the pending action once the confirmed version reaches it. Until then, incoming confirmed changes reapply the pending action's latest offered patch. Missing offers or invalid optimistic patches drop it and restore confirmed truth. A null execute response or error also drops it; errors are rethrown.
 - A null reset clears confirmed state, offers and pending work. `disconnect` unsubscribes from state events, disconnects the transport and drops pending work; it does not clear the retained confirmed view or reset the status to `loading`.
 
-Tracked in [#749](https://github.com/rombolshak/ahlcg/issues/749). Connection replacement currently guards stale state messages, but not every lifecycle callback or delayed `start()` completion. The page connects in `ngOnInit`, so a reused component does not react to a changed route id. Do not assume those lifecycle cases are handled.
+Tracked in [#749](https://github.com/rombolshak/ahlcg/issues/749). Connection replacement guards stale state messages, lifecycle callbacks and delayed `start()` completions. The page still connects in `ngOnInit`, so a reused component does not react to a changed route id.
 
 ## Unrouted Arkham board
 
