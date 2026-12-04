@@ -25,6 +25,22 @@ internal sealed class MeteredGameHistory<TState>(
     public Task<StoredState<TState>?> LoadCurrent(Guid gameId, CancellationToken ct = default) =>
         MeasureAsync("load_current", () => inner.LoadCurrent(gameId, ct), OkOr(OutcomeMissing));
 
+    public Task<int?> GetHead(Guid gameId, CancellationToken ct = default) =>
+        MeasureAsync("get_head", () => inner.GetHead(gameId, ct), _ => OutcomeOk);
+
+    public Task<bool> IsAppendCommitted(
+        Guid gameId,
+        StoredState<TState> previous,
+        StepResult<TState> result,
+        PlayerChoice? choice,
+        CancellationToken ct = default
+    ) =>
+        MeasureAsync(
+            "verify_append",
+            () => inner.IsAppendCommitted(gameId, previous, result, choice, ct),
+            _ => OutcomeOk
+        );
+
     public Task<StoredState<TState>> LoadAt(Guid gameId, int version, CancellationToken ct = default) =>
         MeasureAsync("load_at", () => inner.LoadAt(gameId, version, ct), _ => OutcomeOk);
 

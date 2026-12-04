@@ -11,7 +11,7 @@ using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Tablier.Data;
 using Tablier.Engine;
-using Tablier.Engine.Execution;
+using Tablier.Engine.Execution.Contracts;
 using Tablier.Games;
 using Tablier.Games.Sessions;
 

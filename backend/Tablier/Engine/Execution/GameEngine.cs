@@ -10,6 +10,8 @@ using Tablier.Engine.Execution.Contracts;
 using Tablier.Engine.History;
 using Tablier.Games;
 using Tablier.Games.Sessions;
+using Tablier.Games.State;
+using Tablier.Telemetry;
 
 namespace Tablier.Engine.Execution;
 
@@ -17,12 +19,14 @@ namespace Tablier.Engine.Execution;
 internal sealed partial class GameEngine<TConfiguration, TState, TView>(
     GameRules<TConfiguration, TState, TView> rules,
     IGameHistory<TState> history,
+    IGameStateCache<TState> cache,
     GameMutationGate mutationGate,
     ApplicationDbContext db,
     IHubContext<GameHub, IGameClient> hub,
     IOptions<JsonHubProtocolOptions> hubOptions,
     GameSessions sessions,
     TimeProvider timeProvider,
+    TablierMetrics metrics,
     ILogger<GameEngine<TConfiguration, TState, TView>> logger
 ) : IGameEngine
 #pragma warning restore S2436
@@ -83,7 +87,8 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
 
     private async Task<MemberState?> GetMemberStateCore(Guid gameId, string member, CancellationToken ct = default)
     {
-        var stored = await LoadRequiredHistory(gameId, ct);
+        var envelope = await LoadRequiredEnvelope(gameId, ct);
+        var stored = ToStoredState(envelope);
 
         var state = stored.State;
         if (!rules.Processor.GetMembers(state).Contains(member))
@@ -103,7 +108,8 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
     {
         for (var attempt = 1; attempt <= MaxAttempts; attempt++)
         {
-            var stored = await LoadRequiredHistory(gameId, ct);
+            var envelope = await LoadRequiredEnvelope(gameId, ct);
+            var stored = ToStoredState(envelope);
 
             if (!IsOffered(stored.State, member, action))
             {
@@ -120,8 +126,10 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
             }
 
             LogStepCommitted(logger, gameId, member, committed.Version);
-            await SendStateChanged(gameId, stored, committed);
-            await AdvanceNonPlayerSteps(gameId, committed, ct);
+            var next = ApplyStep(envelope, result, new PlayerChoice(member, action));
+            await WriteEnvelope(gameId, next);
+            await PublishStateChanged(gameId, stored, committed);
+            await AdvanceNonPlayerSteps(gameId, committed, next, CancellationToken.None);
             return committed.Version;
         }
 
@@ -147,12 +155,18 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
     private bool HoldsActions(TState state) =>
         rules.Processor.GetMembersActions(state).Values.Any(actions => actions.Count > 0);
 
-    private async Task AdvanceNonPlayerSteps(Guid gameId, StoredState<TState> committed, CancellationToken ct = default)
+    private async Task AdvanceNonPlayerSteps(
+        Guid gameId,
+        StoredState<TState> committed,
+        GameState<TState>? envelope,
+        CancellationToken ct = default
+    )
     {
         var current = committed;
         while (!HoldsActions(current.State))
         {
-            var next = await history.Append(gameId, current, rules.Processor.Advance(current.State), choice: null, ct);
+            var step = rules.Processor.Advance(current.State);
+            var next = await history.Append(gameId, current, step, choice: null, ct);
             if (next is null)
             {
                 LogAdvanceConflict(logger, gameId, current.Version);
@@ -160,8 +174,36 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
             }
 
             LogAdvanced(logger, gameId, next.Version);
-            await SendStateChanged(gameId, current, next);
+            if (envelope is not null)
+            {
+                envelope = ApplyStep(envelope, step, choice: null);
+                await WriteEnvelope(gameId, envelope);
+            }
+            await PublishStateChanged(gameId, current, next);
             current = next;
+        }
+    }
+
+    private async Task PublishStateChanged(Guid gameId, StoredState<TState> previous, StoredState<TState> next)
+    {
+        var started = timeProvider.GetTimestamp();
+        var outcome = "success";
+        try
+        {
+            await SendStateChanged(gameId, previous, next);
+        }
+        catch (Exception error)
+        {
+            outcome = "failed";
+            LogPublicationFailed(logger, gameId, next.Version, error);
+        }
+        finally
+        {
+            metrics.PublicationDuration.Record(
+                timeProvider.GetElapsedTime(started).TotalSeconds,
+                new KeyValuePair<string, object?>("outcome", outcome),
+                new KeyValuePair<string, object?>("kind", "state_changed")
+            );
         }
     }
 
@@ -263,4 +305,7 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
 
     [LoggerMessage(LogLevel.Debug, "Game {GameId} advance after version {Version} was refused; another writer won")]
     private static partial void LogAdvanceConflict(ILogger logger, Guid gameId, int version);
+
+    [LoggerMessage(LogLevel.Warning, "Publication failed for game {GameId} version {Version}")]
+    private static partial void LogPublicationFailed(ILogger logger, Guid gameId, int version, Exception error);
 }

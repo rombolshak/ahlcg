@@ -10,6 +10,7 @@ using Tablier.Engine.History;
 using Tablier.Engine.History.Cleanup;
 using Tablier.Games;
 using Tablier.Games.Sessions;
+using Tablier.Games.State;
 using Tablier.Telemetry;
 
 namespace Tablier;
@@ -41,6 +42,7 @@ public static class TablierExtensions
             .AddJsonProtocol(o => o.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
         builder.Services.AddSingleton<GameSessions>();
         builder.Services.AddSingleton<GameMutationGate>();
+        builder.Services.AddSingleton(typeof(IGameStateCache<>), typeof(GameStateCache<>));
         builder.Services.AddKeyedScoped(typeof(IGameHistory<>), "store", typeof(GameHistory<>));
         builder.Services.AddScoped(typeof(IGameHistory<>), typeof(MeteredGameHistory<>));
         builder.Services.AddSingleton<TablierMetrics>();

@@ -1,9 +1,13 @@
+using System.Data.Common;
 using System.Text.Json;
 using Ahlcg.ApiService.IntegrationTests.Engine.History.Helpers;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using Tablier.Contract;
+using Tablier.Data;
 using Tablier.Engine.History;
 using static Ahlcg.ApiService.IntegrationTests.Engine.History.Helpers.TestState;
 
@@ -12,6 +16,27 @@ namespace Ahlcg.ApiService.IntegrationTests.Engine.History;
 [Collection(AppCollection.Name)]
 public class GameHistoryTests(AppFixture fixture)
 {
+    [Fact]
+    public async Task Append_TransientPrewriteFailure_DoesNotClaimMatchingExistingStep()
+    {
+        var run = await HistoryTestSetup.Begin(fixture, CreateState);
+        var previous = run.Head;
+        await run.Append(CreateStep(1));
+        var failure = new PrewriteFailure();
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(fixture.ConnectionString, postgres => postgres.EnableRetryOnFailure())
+            .AddInterceptors(failure)
+            .Options;
+        await using var db = new ApplicationDbContext(options);
+        var history = new GameHistory<TestState>(db, NullLogger<GameHistory<TestState>>.Instance);
+
+        var result = await history.Append(run.GameId, previous, CreateStep(1), choice: null);
+
+        Assert.Null(result);
+        Assert.True(failure.Failed);
+        Assert.Equal([1], await run.GetStepVersions());
+    }
+
     [Fact]
     public async Task Append_CallerTransaction_PreservesTrackedEntitiesAndRollsBackWithCaller()
     {
@@ -650,5 +675,30 @@ public class GameHistoryTests(AppFixture fixture)
         await history.Append(gameId, begun!, CreateStep(1, checkpoint: "a"), choice: null, CancellationToken.None);
 
         Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    private sealed class PrewriteFailure : DbCommandInterceptor
+    {
+        public bool Failed { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (!Failed)
+            {
+                Failed = true;
+                throw new PostgresException(
+                    "Injected prewrite failure.",
+                    "ERROR",
+                    "ERROR",
+                    PostgresErrorCodes.SerializationFailure
+                );
+            }
+            return ValueTask.FromResult(result);
+        }
     }
 }
