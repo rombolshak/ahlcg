@@ -99,13 +99,33 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
         }
 
         var writesSnapshot = result.Checkpoints.Count > 0 || result.IsBarrier;
-        var appended = await db
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(() => TryAppend(gameId, previous, result, choice, writesSnapshot, ct));
+        var appended = db.Database.CurrentTransaction is not null
+            ? await TryAppend(gameId, previous, result, choice, writesSnapshot, onWrite: null, ct)
+            : await AppendStandalone(gameId, previous, result, choice, writesSnapshot, ct);
         if (!appended)
             return null;
 
         return new StoredState<TState>(previous.Version + 1, result.State);
+    }
+
+    public async Task<int?> GetHead(Guid gameId, CancellationToken ct = default)
+    {
+        var head = (await FindHistoryVersions(gameId, ct)).Head;
+        LogHeadRead(logger, gameId, head);
+        return head;
+    }
+
+    public async Task<bool> IsAppendCommitted(
+        Guid gameId,
+        StoredState<TState> previous,
+        StepResult<TState> result,
+        PlayerChoice? choice,
+        CancellationToken ct = default
+    )
+    {
+        var committed = await MatchesAppend(gameId, previous, result, choice, ct);
+        LogAppendVerified(logger, gameId, previous.Version + 1, committed);
+        return committed;
     }
 
     public async Task<StoredState<TState>?> LoadCurrent(Guid gameId, CancellationToken ct = default)
@@ -329,6 +349,81 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
             });
     }
 
+    private async Task<bool> AppendStandalone(
+        Guid gameId,
+        StoredState<TState> previous,
+        StepResult<TState> result,
+        PlayerChoice? choice,
+        bool writesSnapshot,
+        CancellationToken ct
+    )
+    {
+        var attempted = false;
+        try
+        {
+            return await db
+                .Database.CreateExecutionStrategy()
+                .ExecuteAsync(
+                    state: true,
+                    (_, _, _) =>
+                    {
+                        attempted = false;
+                        return TryAppend(gameId, previous, result, choice, writesSnapshot, () => attempted = true, ct);
+                    },
+                    async (_, _, _) =>
+                        new ExecutionResult<bool>(
+                            attempted
+                                && await IsAppendCommitted(gameId, previous, result, choice, CancellationToken.None),
+                            result: true
+                        ),
+                    CancellationToken.None
+                );
+        }
+        catch
+        {
+            if (!attempted || !await IsAppendCommitted(gameId, previous, result, choice, CancellationToken.None))
+                throw;
+            return true;
+        }
+    }
+
+    private async Task<bool> MatchesAppend(
+        Guid gameId,
+        StoredState<TState> previous,
+        StepResult<TState> result,
+        PlayerChoice? choice,
+        CancellationToken ct
+    )
+    {
+        var version = previous.Version + 1;
+        var step = await db
+            .GameSteps.AsNoTracking()
+            .SingleOrDefaultAsync(s => s.GameId == gameId && s.Version == version, ct);
+        if (
+            step is null
+            || step.RestoredVersion is not null
+            || step.Actor != choice?.Member
+            || step.Action != choice?.Action
+            || step.IsIrreversible != result.IsIrreversible
+            || step.IsBaseline != result.IsBaseline
+            || !step.Checkpoints.SequenceEqual(result.Checkpoints)
+        )
+            return false;
+        var expectedPatch = JsonSerializer.SerializeToNode(
+            SerializeToJson(previous.State).CreatePatch(SerializeToJson(result.State))
+        );
+        if (!JsonNode.DeepEquals(step.Patch.Deserialize<JsonNode>(), expectedPatch))
+            return false;
+        if (result.Checkpoints.Count == 0 && !result.IsBarrier)
+            return true;
+        var snapshot = await db
+            .GameSnapshots.AsNoTracking()
+            .SingleOrDefaultAsync(s => s.GameId == gameId && s.Version == version, ct);
+        return snapshot is not null
+            && snapshot.SchemaVersion == result.State.SchemaVersion
+            && JsonNode.DeepEquals(snapshot.State.Deserialize<JsonNode>(), SerializeToJson(result.State));
+    }
+
     private async Task CheckRewind(Guid gameId, int expectedVersion, int targetVersion, CancellationToken ct = default)
     {
         var head = (await FindHistoryVersions(gameId, ct)).Head;
@@ -404,6 +499,7 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
         StepResult<TState> result,
         PlayerChoice? choice,
         bool writesSnapshot,
+        Action? onWrite,
         CancellationToken ct = default
     )
     {
@@ -440,6 +536,7 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
         if (writesSnapshot)
             db.GameSnapshots.Add(CreateSnapshot(gameId, version, result.State));
 
+        onWrite?.Invoke();
         if (!await TrySave(previouslyTracked, ct))
         {
             LogAppendRefusedConcurrent(logger, gameId, previous.Version);
@@ -681,6 +778,12 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
     }
 
     private sealed record LoadedHistory(GameSnapshot Snapshot, List<GameStep> Steps);
+
+    [LoggerMessage(LogLevel.Debug, "History head for game {GameId}: {Version}")]
+    private static partial void LogHeadRead(ILogger logger, Guid gameId, int? version);
+
+    [LoggerMessage(LogLevel.Information, "Append verification for game {GameId} version {Version}: {Committed}")]
+    private static partial void LogAppendVerified(ILogger logger, Guid gameId, int version, bool committed);
 
     [LoggerMessage(LogLevel.Information, "Append refused for game {GameId}: version {Version} cannot be incremented")]
     private static partial void LogAppendRefusedInvalidVersion(ILogger logger, Guid gameId, int version);

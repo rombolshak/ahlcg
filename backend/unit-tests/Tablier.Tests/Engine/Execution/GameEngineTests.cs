@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.Metrics.Testing;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
@@ -13,8 +14,11 @@ using Tablier.Engine;
 using Tablier.Engine.Execution;
 using Tablier.Engine.Execution.Contracts;
 using Tablier.Engine.History;
+using Tablier.Engine.History.Live;
 using Tablier.Games;
 using Tablier.Games.Sessions;
+using Tablier.Games.State;
+using Tablier.Telemetry;
 
 namespace Tablier.Tests.Engine.Execution;
 
@@ -356,6 +360,7 @@ public class GameEngineTests
     {
         // given
         var run = CreateRun(loads: [Open], appends: [false, true]);
+        await run.AddGame(Member);
 
         // when
         var executed = await run.Engine.Execute(Connection, Increment, CancellationToken.None);
@@ -370,6 +375,7 @@ public class GameEngineTests
     {
         // given
         var run = CreateRun(loads: [Open], appends: [false, false, false]);
+        await run.AddGame(Member);
 
         // when
         var executed = await run.Engine.Execute(Connection, Increment, CancellationToken.None);
@@ -384,6 +390,7 @@ public class GameEngineTests
     {
         // given
         var run = CreateRun(loads: [Closed], appends: []);
+        await run.AddGame(Member);
 
         // when
         var executed = await run.Engine.Execute(Connection, Increment, CancellationToken.None);
@@ -408,6 +415,7 @@ public class GameEngineTests
     {
         // given
         var run = CreateRun(loads: [Open], appends: [true, false]);
+        await run.AddGame(Member);
 
         // when
         var executed = await run.Engine.Execute(Connection, Close, CancellationToken.None);
@@ -422,6 +430,7 @@ public class GameEngineTests
     {
         // given
         var run = CreateRun(loads: [Open], appends: [true, true]);
+        await run.AddGame(Member);
 
         // when
         var executed = await run.Engine.Execute(Connection, Close, CancellationToken.None);
@@ -432,11 +441,203 @@ public class GameEngineTests
     }
 
     [Fact]
+    public async Task Execute_CacheAndPublicationFail_StillAdvancesWithoutReplaying()
+    {
+        var run = CreateRun(loads: [Open], appends: [true, true]);
+        await run.AddGame(Member);
+        run.Cache.Setup(c => c.Write(GameId, It.IsAny<GameState<TestState>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("cache"));
+        run.Cache.Setup(c => c.Remove(GameId, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("eviction"));
+        run.Client.Setup(c => c.StateChanged(It.IsAny<StateChange>()))
+            .ThrowsAsync(new InvalidOperationException("publication"));
+        using var publication = new MetricCollector<double>(
+            run.MeterFactory,
+            TablierMetrics.MeterName,
+            "tablier.envelope.publication.duration",
+            TimeProvider.System
+        );
+
+        var executed = await run.Engine.Execute(Connection, Close);
+
+        Assert.Equal(1, executed);
+        run.Cache.Verify(c => c.Remove(GameId, It.IsAny<CancellationToken>()), Times.Exactly(3));
+        run.History.Verify(
+            h =>
+                h.Append(
+                    GameId,
+                    It.IsAny<StoredState<TestState>>(),
+                    It.IsAny<StepResult<TestState>>(),
+                    It.IsAny<PlayerChoice?>(),
+                    It.IsAny<CancellationToken>()
+                ),
+            Times.Exactly(2)
+        );
+        run.Client.Verify(c => c.StateChanged(It.IsAny<StateChange>()), Times.Exactly(2));
+        Assert.Equal(2, publication.GetMeasurementSnapshot().Count);
+        Assert.All(publication.GetMeasurementSnapshot(), measurement =>
+            Assert.True(
+                measurement.MatchesTags(
+                    new KeyValuePair<string, object?>("outcome", "failed"),
+                    new KeyValuePair<string, object?>("kind", "state_changed")
+                )
+            )
+        );
+    }
+
+    [Fact]
+    public async Task Execute_AutomaticStep_MaintainsSummaryInCachedEnvelope()
+    {
+        var run = CreateRun(loads: [Open], appends: [true, true]);
+        await run.AddGame(Member);
+        var writes = new List<GameState<TestState>>();
+        run.Cache.Setup(c => c.Write(GameId, It.IsAny<GameState<TestState>>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, GameState<TestState>, CancellationToken>((_, state, _) => writes.Add(state))
+            .Returns(Task.CompletedTask);
+
+        await run.Engine.Execute(Connection, Close);
+
+        Assert.Equal([0, 1, 2], writes.Select(state => state.Engine.History.GameVersion));
+        Assert.Equal(new HistoryAction(1, 1, Member, Close), writes[^1].Engine.History.LastAction);
+    }
+
+    [Fact]
+    public async Task Execute_CacheExpiresAfterRead_UsesTheReadEnvelope()
+    {
+        var run = CreateRun(loads: [Open], appends: [true]);
+        await run.AddGame(Member);
+        var envelope = new GameState<TestState>(
+            Guid.CreateVersion7(),
+            4,
+            new EngineState(0, InviteCode: null, [new MemberSlot(Member, IsOnline: false)], HistorySummary.Empty),
+            Open
+        );
+        run.Cache.SetupSequence(c => c.Read(GameId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(envelope)
+            .ReturnsAsync((GameState<TestState>?)null);
+
+        var executed = await run.Engine.Execute(Connection, Increment);
+
+        Assert.Equal(1, executed);
+        run.Cache.Verify(c => c.Read(GameId, It.IsAny<CancellationToken>()), Times.Once);
+        run.Cache.Verify(
+            c =>
+                c.Write(
+                    GameId,
+                    It.Is<GameState<TestState>>(state =>
+                        state.SyncId == envelope.SyncId && state.Version == 5 && state.Engine.GameVersion == 1
+                    ),
+                    It.IsAny<CancellationToken>()
+                ),
+            Times.Once
+        );
+        run.History.Verify(h => h.LoadCurrent(GameId, It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task Execute_ColdState_RecordsGateRebuildAndPublicationOnce()
+    {
+        var run = CreateRun(loads: [Open], appends: [true]);
+        await run.AddGame(Member);
+        using var gate = new MetricCollector<double>(
+            run.MeterFactory,
+            TablierMetrics.MeterName,
+            "tablier.game_gate.wait",
+            TimeProvider.System
+        );
+        using var rebuild = new MetricCollector<double>(
+            run.MeterFactory,
+            TablierMetrics.MeterName,
+            "tablier.envelope.rebuild.duration",
+            TimeProvider.System
+        );
+        using var publication = new MetricCollector<double>(
+            run.MeterFactory,
+            TablierMetrics.MeterName,
+            "tablier.envelope.publication.duration",
+            TimeProvider.System
+        );
+
+        await run.Engine.Execute(Connection, Increment);
+
+        Assert.True(
+            Assert
+                .Single(gate.GetMeasurementSnapshot())
+                .MatchesTags(new KeyValuePair<string, object?>("outcome", "entered"))
+        );
+        Assert.True(
+            Assert
+                .Single(rebuild.GetMeasurementSnapshot())
+                .MatchesTags(
+                    new KeyValuePair<string, object?>("outcome", "success"),
+                    new KeyValuePair<string, object?>("reason", "miss")
+                )
+        );
+        Assert.True(
+            Assert
+                .Single(publication.GetMeasurementSnapshot())
+                .MatchesTags(
+                    new KeyValuePair<string, object?>("outcome", "success"),
+                    new KeyValuePair<string, object?>("kind", "state_changed")
+                )
+        );
+    }
+
+    [Theory]
+    [InlineData(true, "read_failure")]
+    [InlineData(false, "stale_head")]
+    public async Task GetMemberState_CacheCannotBeUsed_RecordsBoundedRebuildReason(bool readFailure, string reason)
+    {
+        var run = CreateRun(loads: [Open], appends: []);
+        await run.AddGame(Member);
+        if (readFailure)
+            run.Cache.Setup(c => c.Read(GameId, It.IsAny<CancellationToken>()))
+                .ThrowsAsync(new InvalidOperationException());
+        else
+            run.Cache.Setup(c => c.Read(GameId, It.IsAny<CancellationToken>()))
+                .ReturnsAsync(
+                    new GameState<TestState>(
+                        Guid.CreateVersion7(),
+                        1,
+                        new EngineState(
+                            1,
+                            InviteCode: null,
+                            [new MemberSlot(Member, IsOnline: false)],
+                            HistorySummary.Empty with
+                            {
+                                GameVersion = 1,
+                            }
+                        ),
+                        Open
+                    )
+                );
+        using var rebuild = new MetricCollector<double>(
+            run.MeterFactory,
+            TablierMetrics.MeterName,
+            "tablier.envelope.rebuild.duration",
+            TimeProvider.System
+        );
+
+        Assert.NotNull(await run.Engine.GetMemberState(Connection));
+
+        Assert.True(
+            Assert
+                .Single(rebuild.GetMeasurementSnapshot())
+                .MatchesTags(
+                    new KeyValuePair<string, object?>("outcome", "success"),
+                    new KeyValuePair<string, object?>("reason", reason)
+                )
+        );
+    }
+
+    [Fact]
     public async Task Execute_CancelledWaiter_DoesNotReleaseAnotherOperationGate()
     {
         var mutationGate = new GameMutationGate();
         var firstRun = CreateRun(loads: [Open], appends: [true], mutationGate);
         var secondRun = CreateRun(loads: [Open], appends: [true], mutationGate);
+        await firstRun.AddGame(Member);
+        await secondRun.AddGame(Member);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         firstRun
@@ -624,7 +825,7 @@ public class GameEngineTests
 
     private static Run CreateRun(TestState[] loads, bool[] appends, GameMutationGate? mutationGate = null)
     {
-        var history = new Mock<IGameHistory<TestState>>();
+        var history = CreateHistory();
         var reads = 0;
         history
             .Setup(h => h.LoadCurrent(GameId, It.IsAny<CancellationToken>()))
@@ -652,34 +853,58 @@ public class GameEngineTests
             );
 
         var client = new Mock<IGameClient>();
-        var clients = new Mock<IHubClients<IGameClient>>();
-        clients.Setup(c => c.Group(It.IsAny<string>())).Returns(client.Object);
-        var hub = new Mock<IHubContext<GameHub, IGameClient>>();
-        hub.Setup(h => h.Clients).Returns(clients.Object);
         var groups = new Mock<IGroupManager>();
-        hub.Setup(h => h.Groups).Returns(groups.Object);
+        var hub = CreateHub(client, groups);
 
         var failure = new SaveFailure();
         var db = CreateDb(failure);
 
         var rules = new TestRules();
-        var sessions = new GameSessions(
-            new ServiceCollection().AddMetrics().BuildServiceProvider().GetRequiredService<IMeterFactory>(),
-            NullLogger<GameSessions>.Instance
-        );
+        var cache = new Mock<IGameStateCache<TestState>>();
+        var meterFactory = new ServiceCollection()
+            .AddMetrics()
+            .BuildServiceProvider()
+            .GetRequiredService<IMeterFactory>();
+        var sessions = new GameSessions(meterFactory, NullLogger<GameSessions>.Instance);
+        var metrics = new TablierMetrics(meterFactory);
         sessions.Admit(Connection, () => { });
         var engine = new GameEngine<TestConfiguration, TestState, TestView>(
             new GameRules<TestConfiguration, TestState, TestView>(rules, rules, rules),
             history.Object,
-            mutationGate ?? new GameMutationGate(),
+            cache.Object,
+            mutationGate ?? new GameMutationGate(metrics, TimeProvider.System),
             db,
             hub.Object,
             Options.Create(new JsonHubProtocolOptions()),
             sessions,
             TimeProvider.System,
+            metrics,
             NullLogger<GameEngine<TestConfiguration, TestState, TestView>>.Instance
         );
-        return new Run(engine, history, client, db, sessions, groups, failure);
+        return new Run(engine, history, client, db, sessions, groups, failure, cache, meterFactory);
+    }
+
+    private static Mock<IGameHistory<TestState>> CreateHistory()
+    {
+        var history = new Mock<IGameHistory<TestState>>();
+        history.Setup(h => h.GetHead(GameId, It.IsAny<CancellationToken>())).ReturnsAsync(0);
+        history
+            .Setup(h => h.GetHistorySummary(GameId, It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(HistorySummary.Empty);
+        return history;
+    }
+
+    private static Mock<IHubContext<GameHub, IGameClient>> CreateHub(
+        Mock<IGameClient> client,
+        Mock<IGroupManager> groups
+    )
+    {
+        var clients = new Mock<IHubClients<IGameClient>>();
+        clients.Setup(c => c.Group(It.IsAny<string>())).Returns(client.Object);
+        var hub = new Mock<IHubContext<GameHub, IGameClient>>();
+        hub.Setup(h => h.Clients).Returns(clients.Object);
+        hub.Setup(h => h.Groups).Returns(groups.Object);
+        return hub;
     }
 
     private static ApplicationDbContext CreateDb(SaveFailure failure)
@@ -699,7 +924,9 @@ public class GameEngineTests
         ApplicationDbContext Db,
         GameSessions Sessions,
         Mock<IGroupManager> Groups,
-        SaveFailure Failure
+        SaveFailure Failure,
+        Mock<IGameStateCache<TestState>> Cache,
+        IMeterFactory MeterFactory
     )
     {
         public async Task AddGame(params string[] members)
