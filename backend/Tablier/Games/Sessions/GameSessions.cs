@@ -2,6 +2,7 @@ using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Diagnostics.Metrics;
 using System.Security.Cryptography;
+using Tablier.Engine.Execution.Contracts;
 
 namespace Tablier.Games.Sessions;
 

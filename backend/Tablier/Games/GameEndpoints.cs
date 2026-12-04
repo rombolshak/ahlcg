@@ -12,7 +12,7 @@ using Tablier.Engine.Execution;
 
 namespace Tablier.Games;
 
-public static partial class GameEndpoints
+public static class GameEndpoints
 {
     [PublicAPI]
     public record CreateGameRequest(JsonElement Configuration);

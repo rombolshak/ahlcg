@@ -3,8 +3,10 @@ using System.Text.Json;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using Tablier.Data;
+using Tablier.Engine.Execution.Contracts;
 using Tablier.Engine.History;
 using Tablier.Games;
+using Tablier.Games.Sessions;
 
 namespace Tablier.Engine.Execution;
 
@@ -145,17 +147,35 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
             }
             var now = timeProvider.GetUtcNow();
             var change = sessions.Leave(connection.GameId, connection.UserId, connection.ConnectionId, now);
-            var member = await db.GameMembers.FirstOrDefaultAsync(m =>
-                m.GameId == connection.GameId && m.UserId == connection.UserId
-            );
-            if (member is not null)
-            {
-                member.LastPlayedAt = now;
-                await db.SaveChangesAsync();
-            }
             LogMemberDisconnected(logger, connection.GameId, connection.UserId);
+            try
+            {
+                var member = await db.GameMembers.FirstOrDefaultAsync(m =>
+                    m.GameId == connection.GameId && m.UserId == connection.UserId
+                );
+                if (member is not null)
+                {
+                    member.LastPlayedAt = now;
+                    await db.SaveChangesAsync();
+                }
+            }
+            catch
+            {
+                if (change.MemberPresenceChanged)
+                {
+                    try
+                    {
+                        await PublishDisconnect(connection);
+                    }
+                    catch (Exception error)
+                    {
+                        LogTransportFailure(logger, connection.GameId, connection.UserId, "MemberDisconnected", error);
+                    }
+                }
+                throw;
+            }
             if (change.MemberPresenceChanged)
-                await hub.Clients.Group(connection.GameId.ToString()).MemberDisconnected(connection.UserId);
+                await PublishDisconnect(connection);
             return true;
         });
 
@@ -175,6 +195,11 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
                     .Include(m => m.User)
                     .OrderBy(m => m.JoinedAt)
                     .ToListAsync(ct);
+                if (!members.Exists(m => m.UserId == connection.UserId))
+                {
+                    LogCommandRefusedNotMember(logger, connection.GameId, connection.UserId);
+                    return null;
+                }
                 var session = sessions.Find(connection.GameId);
                 IReadOnlyList<MemberDto> result = members
                     .Select(m => new MemberDto(
@@ -190,16 +215,33 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
             ct
         );
 
-    public Task<string?> SetMemberCount(GameConnection connection, int count, CancellationToken ct = default) =>
-        mutationGate.Run(
+    public Task<MemberCommandRefusal?> SetMemberCount(
+        GameConnection connection,
+        int count,
+        CancellationToken ct = default
+    ) =>
+        mutationGate.Run<MemberCommandRefusal?>(
             connection.GameId,
             async () =>
             {
                 if (!sessions.IsAdmitted(connection))
-                    return Refuse(connection, "NotAMember");
-                var game = await db.Games.Include(g => g.Members).SingleAsync(g => g.Id == connection.GameId, ct);
+                {
+                    LogCommandRefusedNotAdmitted(logger, connection.GameId, connection.UserId);
+                    return MemberCommandRefusal.NotAMember;
+                }
+                var game = await db
+                    .Games.Include(g => g.Members)
+                    .SingleOrDefaultAsync(g => g.Id == connection.GameId, ct);
+                if (game is null || game.Members.All(m => m.UserId != connection.UserId))
+                {
+                    LogCommandRefusedNotMember(logger, connection.GameId, connection.UserId);
+                    return MemberCommandRefusal.NotAMember;
+                }
                 if (count < game.Members.Count)
-                    return Refuse(connection, "BelowMemberCount");
+                {
+                    LogMemberCountRefused(logger, connection.GameId, connection.UserId);
+                    return MemberCommandRefusal.BelowMemberCount;
+                }
                 game.IntendedPlayersCount = count;
                 await db.SaveChangesAsync(ct);
                 var session = sessions.SyncInviteCode(connection.GameId, game.Members.Count, count);
@@ -210,8 +252,14 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
             ct
         );
 
-    public Task<string?> RemoveMember(GameConnection connection, string member, CancellationToken ct = default) =>
-        mutationGate.Run(connection.GameId, () => RemoveMemberCore(connection, member, ct), ct);
+    public Task<MemberCommandRefusal?> RemoveMember(
+        GameConnection connection,
+        string member,
+        CancellationToken ct = default
+    ) => mutationGate.Run(connection.GameId, () => RemoveMemberCore(connection, member, ct), ct);
+
+    private Task PublishDisconnect(GameConnection connection) =>
+        hub.Clients.Group(connection.GameId.ToString()).MemberDisconnected(connection.UserId);
 
     private async Task<JoinGameResult> JoinCore(Guid gameId, string code, string member, CancellationToken ct = default)
     {
@@ -357,10 +405,17 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
         }
     }
 
-    private async Task<string?> RemoveMemberCore(GameConnection connection, string member, CancellationToken ct)
+    private async Task<MemberCommandRefusal?> RemoveMemberCore(
+        GameConnection connection,
+        string member,
+        CancellationToken ct
+    )
     {
         if (!sessions.IsAdmitted(connection))
-            return Refuse(connection, "NotAMember");
+        {
+            LogCommandRefusedNotAdmitted(logger, connection.GameId, connection.UserId);
+            return MemberCommandRefusal.NotAMember;
+        }
         var attempt = new RemovalAttempt();
         var outcome = await db
             .Database.CreateExecutionStrategy()
@@ -369,13 +424,19 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
                 (_, state, _) => CommitRemoval(connection, member, state, ct),
                 async (_, state, _) =>
                     new ExecutionResult<RemovalOutcome>(
-                        await RemovalWasCommitted(connection.GameId, member, state.Outcome),
+                        await RemovalWasCommitted(connection.GameId, member, state),
                         state.Outcome!
                     ),
                 CancellationToken.None
             );
         if (outcome.Reason is not null)
-            return Refuse(connection, outcome.Reason);
+        {
+            if (outcome.Reason == MemberCommandRefusal.NotAMember)
+                LogCommandRefusedNotMember(logger, connection.GameId, connection.UserId);
+            else
+                LogRemovalRefusedLastMember(logger, connection.GameId, connection.UserId);
+            return outcome.Reason;
+        }
         if (outcome.Game is null)
         {
             LogRemovalTargetMissing(logger, connection.GameId, member);
@@ -384,37 +445,47 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
 
         var game = outcome.Game;
         var wasPresent = await RevokeMember(connection.GameId, member);
-        var session = sessions.RotateInviteCode(connection.GameId, game.Members.Count, game.IntendedPlayersCount);
+        var session = sessions.RotateInviteCode(
+            connection.GameId,
+            outcome.VerifiedMemberCount ?? game.Members.Count,
+            game.IntendedPlayersCount
+        );
         LogMemberRemoved(logger, connection.GameId, member);
-        try
-        {
-            await GameHub.SendInviteCode(hub.Clients, connection.GameId, session);
-        }
-        catch (Exception error)
-        {
-            LogTransportFailure(logger, connection.GameId, member, "InviteCodeChanged", error);
-        }
-        if (wasPresent)
-        {
-            try
-            {
-                await hub.Clients.Group(connection.GameId.ToString()).MemberDisconnected(member);
-            }
-            catch (Exception error)
-            {
-                LogTransportFailure(logger, connection.GameId, member, "MemberDisconnected", error);
-            }
-        }
+        await PublishRemoval(connection.GameId, member, session, wasPresent);
         await SendStateChanged(connection.GameId, outcome.Previous!, outcome.Committed!);
         await AdvanceNonPlayerSteps(connection.GameId, outcome.Committed!, CancellationToken.None);
         return null;
     }
 
+    private async Task PublishRemoval(Guid gameId, string member, GameSession? session, bool wasPresent)
+    {
+        try
+        {
+            await GameHub.SendInviteCode(hub.Clients, gameId, session);
+        }
+        catch (Exception error)
+        {
+            LogTransportFailure(logger, gameId, member, "InviteCodeChanged", error);
+        }
+        if (wasPresent)
+        {
+            try
+            {
+                await hub.Clients.Group(gameId.ToString()).MemberDisconnected(member);
+            }
+            catch (Exception error)
+            {
+                LogTransportFailure(logger, gameId, member, "MemberDisconnected", error);
+            }
+        }
+    }
+
     private sealed record RemovalOutcome(
-        string? Reason = null,
+        MemberCommandRefusal? Reason = null,
         Game? Game = null,
         StoredState<TState>? Previous = null,
-        StoredState<TState>? Committed = null
+        StoredState<TState>? Committed = null,
+        int? VerifiedMemberCount = null
     );
 
     private sealed class RemovalAttempt
@@ -431,12 +502,14 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
     {
         attempt.Outcome = null;
         await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.Serializable, ct);
-        var game = await db.Games.Include(g => g.Members).SingleAsync(g => g.Id == connection.GameId, ct);
+        var game = await db.Games.Include(g => g.Members).SingleOrDefaultAsync(g => g.Id == connection.GameId, ct);
+        if (game is null || game.Members.All(m => m.UserId != connection.UserId))
+            return new RemovalOutcome(Reason: MemberCommandRefusal.NotAMember);
         var target = game.Members.SingleOrDefault(m => m.UserId == member);
         if (target is null)
             return new RemovalOutcome();
         if (game.Members.Count == 1)
-            return new RemovalOutcome(Reason: "LastMember");
+            return new RemovalOutcome(Reason: MemberCommandRefusal.LastMember);
         try
         {
             var previous = await LoadRequiredHistory(connection.GameId, ct);
@@ -457,8 +530,9 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
         }
     }
 
-    private async Task<bool> RemovalWasCommitted(Guid gameId, string member, RemovalOutcome? outcome)
+    private async Task<bool> RemovalWasCommitted(Guid gameId, string member, RemovalAttempt attempt)
     {
+        var outcome = attempt.Outcome;
         if (outcome?.Game is null || outcome.Committed is null)
             return false;
         var game = await db
@@ -471,10 +545,10 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
                 HasTarget = g.Members.Any(m => m.UserId == member),
             })
             .SingleOrDefaultAsync(CancellationToken.None);
-        return game is not null
+        var verified =
+            game is not null
             && !game.HasTarget
             && game.IntendedPlayersCount == outcome.Game.IntendedPlayersCount
-            && game.MemberCount == outcome.Game.Members.Count
             && await db
                 .GameSteps.AsNoTracking()
                 .AnyAsync(
@@ -486,6 +560,9 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
                         && s.Action == null,
                     CancellationToken.None
                 );
+        if (verified)
+            attempt.Outcome = outcome with { VerifiedMemberCount = game!.MemberCount };
+        return verified;
     }
 
     private async Task<bool> RevokeMember(Guid gameId, string member)
@@ -493,14 +570,6 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
         var session = sessions.Find(gameId);
         if (session is null || !session.Connections.TryGetValue(member, out var ids))
             return false;
-        var connections = ids.Select(id => new GameConnection(gameId, member, id)).ToList();
-        var aborts = new Dictionary<GameConnection, Action>();
-        foreach (var connection in connections)
-        {
-            if (sessions.Revoke(connection, out var abort) && abort is not null)
-                aborts.Add(connection, abort);
-            sessions.Leave(gameId, member, connection.ConnectionId, timeProvider.GetUtcNow());
-        }
         try
         {
             await hub.Clients.Group(GameHub.GetMemberGroupName(gameId, member)).Exit(ExitReason.NotAMember);
@@ -509,44 +578,36 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
         {
             LogTransportFailure(logger, gameId, member, "Exit", error);
         }
-        foreach (var connection in connections)
-        {
-            var failed = false;
-            foreach (var group in new[] { gameId.ToString(), GameHub.GetMemberGroupName(gameId, member) })
-            {
-                try
-                {
-                    await hub.Groups.RemoveFromGroupAsync(connection.ConnectionId, group);
-                }
-                catch (Exception error)
-                {
-                    failed = true;
-                    LogTransportFailure(logger, gameId, member, "RemoveGroup", error);
-                }
-            }
-            if (failed && aborts.TryGetValue(connection, out var abort))
-                abort();
-        }
+        foreach (var id in ids)
+            await RevokeConnection(new GameConnection(gameId, member, id));
         return true;
     }
 
-    private string Refuse(GameConnection connection, string reason)
+    private async Task RevokeConnection(GameConnection connection)
     {
-        switch (reason)
+        sessions.Revoke(connection, out var abort);
+        sessions.Leave(connection.GameId, connection.UserId, connection.ConnectionId, timeProvider.GetUtcNow());
+        var gameRemoved = await RemoveFromGroup(connection, connection.GameId.ToString());
+        var memberRemoved = await RemoveFromGroup(
+            connection,
+            GameHub.GetMemberGroupName(connection.GameId, connection.UserId)
+        );
+        if (!gameRemoved || !memberRemoved)
+            abort?.Invoke();
+    }
+
+    private async Task<bool> RemoveFromGroup(GameConnection connection, string group)
+    {
+        try
         {
-            case "NotAMember":
-                LogCommandRefusedNotAdmitted(logger, connection.GameId, connection.UserId);
-                break;
-            case "BelowMemberCount":
-                LogMemberCountRefused(logger, connection.GameId, connection.UserId);
-                break;
-            case "LastMember":
-                LogRemovalRefusedLastMember(logger, connection.GameId, connection.UserId);
-                break;
-            default:
-                throw new InvalidOperationException("Unknown membership refusal.");
+            await hub.Groups.RemoveFromGroupAsync(connection.ConnectionId, group);
+            return true;
         }
-        return reason;
+        catch (Exception error)
+        {
+            LogTransportFailure(logger, connection.GameId, connection.UserId, "RemoveGroup", error);
+            return false;
+        }
     }
 
     [LoggerMessage(LogLevel.Warning, "Game {GameId} user {UserId}: NotAMember")]
@@ -566,6 +627,9 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
 
     [LoggerMessage(LogLevel.Warning, "Game {GameId} user {UserId}: NotAdmitted")]
     private static partial void LogCommandRefusedNotAdmitted(ILogger logger, Guid gameId, string userId);
+
+    [LoggerMessage(LogLevel.Warning, "User {UserId} is no longer a member of game {GameId}")]
+    private static partial void LogCommandRefusedNotMember(ILogger logger, Guid gameId, string userId);
 
     [LoggerMessage(LogLevel.Debug, "Game {GameId} user {UserId}: MembersServed")]
     private static partial void LogMembersServed(ILogger logger, Guid gameId, string userId);

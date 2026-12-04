@@ -26,11 +26,11 @@ Authenticated with the same session cookie as the endpoints; anonymous accounts 
 
 **Connecting is what starts a game.** The first member to connect creates the session; from that moment the game is running. There is no separate "started" flag anywhere, and nothing in the hub knows or asks what is being played — whether a connected member may act or only watch is game state, decided game-side.
 
-**Membership is the admission gate.** On every connect, including automatic reconnect, the engine checks the authenticated user's `GameMember` row under the private game gate. A refused caller joins neither the session nor either group. A game that does not exist takes the same path, so the answer leaks nothing about whether it does. Later game commands check the in-memory admission for the server-bound `(gameId, userId, connectionId)` under the same gate; the client supplies neither the caller identity nor a game id in method arguments.
+**Membership is the admission gate.** On every connect, including automatic reconnect, the engine checks the authenticated user's `GameMember` row under the private game gate. A refused caller joins neither the session nor either group. A game that does not exist takes the same path, so the answer leaks nothing about whether it does. Later game commands check the in-memory admission for the server-bound `(gameId, userId, connectionId)` under the same gate. Roster lookup and member mutations also check the caller against persisted membership; the client supplies neither the caller identity nor a game id in method arguments.
 
-**`Exit(NotAMember)` is also sent mid-session.** After committing removal, the engine revokes admission for all the removed member's tabs, sends `Exit` while their transport is live, and removes both group memberships. Failed `Exit` delivery does not skip group cleanup; a failed group removal aborts that connection. See [removal and revocation](backend.md#the-step-loop).
+**`Exit(NotAMember)` is also sent mid-session.** After committing removal, the engine attempts `Exit` while the removed member's transport is live, then makes one pass over their tabs under the game gate to revoke admission, remove presence and clean both group memberships. Failed `Exit` delivery does not skip group cleanup; a failed group removal aborts that connection. See [removal and revocation](backend.md#the-step-loop).
 
-**A turned-away caller receives `Exit(NotAMember)` and is then aborted**, even if sending `Exit` fails. SignalR completes its handshake before `OnConnectedAsync` decides admission, so a resolved `start()` does not prove membership. The client stops on `Exit` and records `server_rejected`; a close without that message is treated as `network_error`.
+**A turned-away caller is sent `Exit(NotAMember)` on a best-effort basis and is always aborted**, even if sending `Exit` fails. Delivery is not guaranteed: the client may observe only the close. SignalR completes its handshake before `OnConnectedAsync` decides admission, so a resolved `start()` does not prove membership. The client stops on `Exit` and records `server_rejected`; a close without that message is treated as `network_error`.
 
 A missing or unparseable `gameId`, or a missing user id, still throws `HubException` — those are client bugs rather than answers about membership. An unauthenticated caller is different again: `[Authorize]` rejects it at negotiate, so `start()` itself fails there.
 
@@ -40,15 +40,17 @@ A missing or unparseable `gameId`, or a missing user id, still throws `HubExcept
 | --- | --- | --- |
 | Client → server | `Ping()` | returns a UTC timestamp |
 | Client → server | `GetState()` | returns `MemberState` — the version, the member's view and, per offered action, the patch it would apply to that view — or `null` |
-| Client → server | `GetMembers()` | returns members ordered by join time, with `userId`, nullable `userName`, `isAnonymous` and `isOnline`, or `null` when the connection is not admitted |
-| Client → server | `RemoveMember(userId)` | removes a member, including the caller; returns `null` on success or an already absent target, `NotAMember` when not admitted, or `LastMember` when removal would empty the game |
-| Client → server | `SetMemberCount(count)` | sets intended capacity; returns `null` on success, `NotAMember` when not admitted, or `BelowMemberCount` when below the current roster size |
+| Client → server | `GetMembers()` | returns members ordered by join time, with `userId`, nullable `userName`, `isAnonymous` and `isOnline`, or `null` when the connection is not admitted or its caller is absent from the persisted roster |
+| Client → server | `RemoveMember(userId)` | removes a member, including the caller; returns `null` on success or an already absent target, `NotAMember` when not admitted or absent from the persisted roster, or `LastMember` when removal would empty the game |
+| Client → server | `SetMemberCount(count)` | sets intended capacity; returns `null` on success, `NotAMember` when not admitted or absent from the persisted roster, or `BelowMemberCount` when below the current roster size |
 | Client → server | `Execute(action)` | returns the version the caller's step was committed at, once it and any steps the server advanced after it were sent, or `null` if it was not applied |
 | Server → client | `Exit` | an `ExitReason`, sent to a refused caller or every live tab of a removed member — stop the connection and do not reconnect |
 | Server → client | `MemberConnected` | to every member of the game: the user id |
 | Server → client | `MemberDisconnected` | to every member of the game: the user id |
 | Server → client | `InviteCodeChanged` | to every member of the game: the session's invite code, or `null` while no seat is open. Sent after every sync or rotation of the code, connecting included, so a client gets the current code right after it connects. Unversioned: the code is session data, never part of the state |
 | Server → client | `StateChanged` | to each member separately: a `StateChange` — the version, the member's `ViewPatch` and their new action patches, either possibly empty; one per committed version. A member who joins in that version does not get it: their first view comes from `GetState` |
+
+**Self-removal can close the caller before the invocation completes.** The removal is durable before `Exit` is attempted. `GameConnectionService` stops on that message, so its `removeMember` observable may error because the connection closed despite a committed removal. An invocation error therefore does not establish that removal failed. Removing another member keeps the caller connected and uses the result described above.
 
 **`GetState` is the pull that resumes a game.** A client calls it after connecting and again whenever it sees a version skip in `StateChanged`; no game state is pushed on connect. It reads persisted history without reconciling SQL membership, and returns `null` for a connection that is not admitted or a caller who is not in the state. Missing required history fails the invocation. Patches are RFC 6902 against the member's own view, and views are serialised with the hub's payload options, so enums are strings.
 
@@ -60,7 +62,7 @@ After the admission check, action validation uses persisted state without a fres
 
 **A hub method that answers the caller returns its answer; it does not push one.** `Ping()` is `Task<DateTime>`, so the client gets it as the result of `invoke('Ping')`. Pushing the answer through `IGameClient` instead would look equivalent and is not: a push carries no correlation id, so a client with two calls in flight cannot tell which reply belongs to which, and every caller has to register and tear down a handler. Keep request/response on the return value and reserve `IGameClient` for messages the server sends unprompted.
 
-**`ExitReason` crosses the wire as a string** (`"NotAMember"`), not a number. That is not SignalR's default — `AddSignalR()` in `AddTablier()` registers a `JsonStringEnumConverter` on the hub's payload serializer to get it. Drop that converter and every enum silently becomes an integer, which no client reading `"NotAMember"` will match.
+**`ExitReason` and `MemberCommandRefusal` cross the wire as strings** (`"NotAMember"`), not numbers. That is not SignalR's default — `AddSignalR()` in `AddTablier()` registers a `JsonStringEnumConverter` on the hub's payload serializer to get it. Drop that converter and every enum silently becomes an integer, which no client reading `"NotAMember"` will match.
 
 One group per game, named by the game id. Both presence broadcasts go to the whole group, so a member receives their own `MemberConnected` too. A second group per member, `{gameId}:{userId}`, carries `StateChanged`, since each member's diff is different.
 

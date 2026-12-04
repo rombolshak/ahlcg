@@ -1,13 +1,10 @@
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.SignalR;
 using Tablier.Engine;
+using Tablier.Engine.Execution.Contracts;
 using Tablier.Games.Sessions;
 
 namespace Tablier.Games;
-
-#pragma warning disable MA0048
-public readonly record struct GameConnection(Guid GameId, string UserId, string ConnectionId);
-#pragma warning restore MA0048
 
 [Authorize]
 internal sealed class GameHub(IGameEngine engine, TimeProvider timeProvider) : Hub<IGameClient>
@@ -21,10 +18,10 @@ internal sealed class GameHub(IGameEngine engine, TimeProvider timeProvider) : H
     public Task<IReadOnlyList<MemberDto>?> GetMembers() =>
         engine.GetMembers(GetConnection(), Context.ConnectionAborted);
 
-    public Task<string?> RemoveMember(string userId) =>
+    public Task<MemberCommandRefusal?> RemoveMember(string userId) =>
         engine.RemoveMember(GetConnection(), userId, Context.ConnectionAborted);
 
-    public Task<string?> SetMemberCount(int count) =>
+    public Task<MemberCommandRefusal?> SetMemberCount(int count) =>
         engine.SetMemberCount(GetConnection(), count, Context.ConnectionAborted);
 
     public static string GetMemberGroupName(Guid gameId, string userId) => $"{gameId}:{userId}";

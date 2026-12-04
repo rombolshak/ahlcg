@@ -368,6 +368,20 @@ describe('GameConnectionService', () => {
     expect(fake.connection.invoke).toHaveBeenCalledWith('RemoveMember', 'u2');
   });
 
+  it('should preserve an invocation error when Exit stops the connection during self-removal', async () => {
+    const removal = deferred<null>();
+    service.connect('game-1');
+    fake.answer('RemoveMember', removal.promise);
+    const result = new Promise<unknown>(resolve => service.removeMember('self').subscribe({ error: resolve }));
+
+    fake.triggerExit('NotAMember');
+    removal.reject(new Error('connection closed'));
+
+    expect(service.state()).toEqual({ status: 'disconnected', reason: 'server_rejected' });
+    expect(fake.connection.stop).toHaveBeenCalledOnce();
+    expect(await result).toEqual(new Error('connection closed'));
+  });
+
   describe('state sync', () => {
     it('should emit a reset with the GetState answer once start resolves', async () => {
       service.connect('game-1');

@@ -11,6 +11,7 @@ using Tablier.Contract;
 using Tablier.Data;
 using Tablier.Engine;
 using Tablier.Engine.Execution;
+using Tablier.Engine.Execution.Contracts;
 using Tablier.Engine.History;
 using Tablier.Games;
 using Tablier.Games.Sessions;
@@ -87,6 +88,47 @@ public class GameEngineTests
     }
 
     [Fact]
+    public async Task Disconnect_PersistenceAndPresenceFail_PreservesPersistenceErrorAndAttemptsPresenceOnce()
+    {
+        var run = CreateRun(loads: [Open], appends: []);
+        await run.AddGame(Member);
+        run.Sessions.Join(GameId, Member, Connection.ConnectionId, DateTimeOffset.UnixEpoch);
+        var failure = new InvalidOperationException("persistence");
+        run.Failure.Error = failure;
+        run.Client.Setup(c => c.MemberDisconnected(Member)).ThrowsAsync(new InvalidOperationException("transport"));
+
+        var thrown = await Assert.ThrowsAsync<InvalidOperationException>(() => run.Engine.Disconnect(Connection));
+
+        Assert.Same(failure, thrown);
+        run.Client.Verify(c => c.MemberDisconnected(Member), Times.Once);
+        await run.Engine.Disconnect(Connection);
+        run.Client.Verify(c => c.MemberDisconnected(Member), Times.Once);
+    }
+
+    [Fact]
+    public async Task MemberCommands_AdmittedCallerNoLongerInRoster_RefuseWithoutMutation()
+    {
+        var run = CreateRun(loads: [Open], appends: []);
+        await run.AddGame(Leaver);
+
+        Assert.Null(await run.Engine.GetMembers(Connection));
+        Assert.Equal(MemberCommandRefusal.NotAMember, await run.Engine.SetMemberCount(Connection, 2));
+        Assert.Equal(MemberCommandRefusal.NotAMember, await run.Engine.RemoveMember(Connection, "missing"));
+        Assert.Equal(1, (await run.Db.Games.SingleAsync()).IntendedPlayersCount);
+        run.History.Verify(h => h.LoadCurrent(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task MemberCommands_AdmittedCallerGameMissing_ReturnNotAMember()
+    {
+        var run = CreateRun(loads: [Open], appends: []);
+
+        Assert.Null(await run.Engine.GetMembers(Connection));
+        Assert.Equal(MemberCommandRefusal.NotAMember, await run.Engine.SetMemberCount(Connection, 2));
+        Assert.Equal(MemberCommandRefusal.NotAMember, await run.Engine.RemoveMember(Connection, Member));
+    }
+
+    [Fact]
     public async Task RemoveMember_SelfRemoval_ExitsAndRevokesCaller()
     {
         var run = CreateRun(loads: [OpenPair], appends: [true]);
@@ -105,7 +147,7 @@ public class GameEngineTests
         var run = CreateRun(loads: [OpenPair], appends: []);
         await run.AddGame(Member, Leaver);
 
-        Assert.Equal("BelowMemberCount", await run.Engine.SetMemberCount(Connection, 1));
+        Assert.Equal(MemberCommandRefusal.BelowMemberCount, await run.Engine.SetMemberCount(Connection, 1));
         Assert.Equal(2, (await run.Db.Games.SingleAsync()).IntendedPlayersCount);
     }
 
@@ -186,7 +228,7 @@ public class GameEngineTests
 
         var result = await run.Engine.RemoveMember(Connection, Member);
 
-        Assert.Equal("LastMember", result);
+        Assert.Equal(MemberCommandRefusal.LastMember, result);
         Assert.Single(await run.Db.GameMembers.ToListAsync());
     }
 
@@ -208,27 +250,34 @@ public class GameEngineTests
         var run = CreateRun(loads: [OpenPair], appends: [true]);
         await run.AddGame(Member, Leaver);
         var target = new GameConnection(GameId, Leaver, "target");
-        var aborted = false;
-        run.Sessions.Admit(target, () => aborted = true);
+        var events = new List<string>();
+        run.Sessions.Admit(target, () => events.Add("abort"));
         run.Sessions.Join(GameId, Member, Connection.ConnectionId, DateTimeOffset.UnixEpoch);
         run.Sessions.Join(GameId, Leaver, target.ConnectionId, DateTimeOffset.UnixEpoch);
         var game = await run.Db.Games.SingleAsync();
         game.IntendedPlayersCount = 3;
         await run.Db.SaveChangesAsync();
         var oldCode = run.Sessions.SyncInviteCode(GameId, memberCount: 2, intendedPlayersCount: 3)!.InviteCode;
-        run.Client.Setup(c => c.Exit(ExitReason.NotAMember)).ThrowsAsync(new InvalidOperationException());
+        run.Client.Setup(c => c.Exit(ExitReason.NotAMember))
+            .Callback(() => events.Add("exit"))
+            .ThrowsAsync(new InvalidOperationException());
         run.Groups.Setup(g =>
                 g.RemoveFromGroupAsync(target.ConnectionId, GameId.ToString(), It.IsAny<CancellationToken>())
             )
             .ThrowsAsync(new InvalidOperationException());
         run.Client.Setup(c => c.MemberDisconnected(Leaver))
-            .Callback(() => Assert.True(aborted))
+            .Callback(() => events.Add("publish"))
             .Returns(Task.CompletedTask);
 
         var result = await run.Engine.RemoveMember(Connection, Leaver);
 
         Assert.Null(result);
-        Assert.True(aborted);
+        Assert.Collection(
+            events,
+            value => Assert.Equal("exit", value),
+            value => Assert.Equal("abort", value),
+            value => Assert.Equal("publish", value)
+        );
         Assert.False(run.Sessions.IsAdmitted(target));
         Assert.NotEqual(oldCode, run.Sessions.Find(GameId)!.InviteCode);
         run.Groups.Verify(
@@ -263,10 +312,18 @@ public class GameEngineTests
             });
 
         var removal = run.Engine.RemoveMember(Connection, Leaver);
-        await entered.Task;
-        var queued = run.Engine.Execute(target, Increment);
-        release.SetResult();
-
+        Task<int?> queued;
+        try
+        {
+            var reached = await Task.WhenAny(entered.Task, removal).WaitAsync(TimeSpan.FromSeconds(5));
+            Assert.Same(entered.Task, reached);
+            queued = run.Engine.Execute(target, Increment);
+            Assert.False(queued.IsCompleted);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
         Assert.Null(await removal);
         Assert.Null(await queued);
         run.History.Verify(h => h.LoadCurrent(GameId, It.IsAny<CancellationToken>()), Times.Once);
@@ -602,11 +659,8 @@ public class GameEngineTests
         var groups = new Mock<IGroupManager>();
         hub.Setup(h => h.Groups).Returns(groups.Object);
 
-        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
-            .UseInMemoryDatabase(Guid.NewGuid().ToString())
-            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
-            .Options;
-        var db = new ApplicationDbContext(options);
+        var failure = new SaveFailure();
+        var db = CreateDb(failure);
 
         var rules = new TestRules();
         var sessions = new GameSessions(
@@ -625,7 +679,17 @@ public class GameEngineTests
             TimeProvider.System,
             NullLogger<GameEngine<TestConfiguration, TestState, TestView>>.Instance
         );
-        return new Run(engine, history, client, db, sessions, groups);
+        return new Run(engine, history, client, db, sessions, groups, failure);
+    }
+
+    private static ApplicationDbContext CreateDb(SaveFailure failure)
+    {
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseInMemoryDatabase(Guid.NewGuid().ToString())
+            .AddInterceptors(failure)
+            .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
+            .Options;
+        return new ApplicationDbContext(options);
     }
 
     private sealed record Run(
@@ -634,7 +698,8 @@ public class GameEngineTests
         Mock<IGameClient> Client,
         ApplicationDbContext Db,
         GameSessions Sessions,
-        Mock<IGroupManager> Groups
+        Mock<IGroupManager> Groups,
+        SaveFailure Failure
     )
     {
         public async Task AddGame(params string[] members)
@@ -675,6 +740,17 @@ public class GameEngineTests
             );
             await Db.SaveChangesAsync();
         }
+    }
+
+    private sealed class SaveFailure : SaveChangesInterceptor
+    {
+        public Exception? Error { get; set; }
+
+        public override ValueTask<InterceptionResult<int>> SavingChangesAsync(
+            DbContextEventData eventData,
+            InterceptionResult<int> result,
+            CancellationToken cancellationToken = default
+        ) => Error is null ? ValueTask.FromResult(result) : throw Error;
     }
 
     public sealed record TestConfiguration;

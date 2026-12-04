@@ -1,6 +1,6 @@
 using System.Text.Json;
 using Tablier.Engine.Execution;
-using Tablier.Games;
+using Tablier.Engine.Execution.Contracts;
 using Tablier.Telemetry;
 
 namespace Tablier.Engine;
@@ -44,14 +44,22 @@ internal sealed class MeteredGameEngine(IGameEngine inner, TablierMetrics metric
             result => result is null ? OutcomeRefused : OutcomeOk
         );
 
-    public Task<string?> RemoveMember(GameConnection connection, string member, CancellationToken ct = default) =>
+    public Task<MemberCommandRefusal?> RemoveMember(
+        GameConnection connection,
+        string member,
+        CancellationToken ct = default
+    ) =>
         MeasureAsync(
             "remove_member",
             () => inner.RemoveMember(connection, member, ct),
             result => result is null ? OutcomeOk : OutcomeRefused
         );
 
-    public Task<string?> SetMemberCount(GameConnection connection, int count, CancellationToken ct = default) =>
+    public Task<MemberCommandRefusal?> SetMemberCount(
+        GameConnection connection,
+        int count,
+        CancellationToken ct = default
+    ) =>
         MeasureAsync(
             "set_member_count",
             () => inner.SetMemberCount(connection, count, ct),

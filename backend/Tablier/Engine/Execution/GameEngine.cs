@@ -6,6 +6,7 @@ using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Options;
 using Tablier.Contract;
 using Tablier.Data;
+using Tablier.Engine.Execution.Contracts;
 using Tablier.Engine.History;
 using Tablier.Games;
 using Tablier.Games.Sessions;
@@ -32,27 +33,24 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
     private readonly JsonSerializerOptions _wireOptions = hubOptions.Value.PayloadSerializerOptions;
 
     public Task<MemberState?> GetMemberState(GameConnection connection, CancellationToken ct = default) =>
-        mutationGate.Run(
-            connection.GameId,
-            async () =>
-            {
-                if (sessions.IsAdmitted(connection))
-                    return await GetMemberStateCore(connection.GameId, connection.UserId, ct);
-                LogCommandRefusedNotAdmitted(logger, connection.GameId, connection.UserId);
-                return null;
-            },
-            ct
-        );
+        RunAdmitted(connection, () => GetMemberStateCore(connection.GameId, connection.UserId, ct), ct);
 
     public Task<int?> Execute(GameConnection connection, string action, CancellationToken ct = default) =>
+        RunAdmitted<int?>(connection, () => ExecuteCore(connection.GameId, connection.UserId, action, ct), ct);
+
+    private Task<T?> RunAdmitted<T>(
+        GameConnection connection,
+        Func<Task<T?>> operation,
+        CancellationToken ct = default
+    ) =>
         mutationGate.Run(
             connection.GameId,
             async () =>
             {
                 if (sessions.IsAdmitted(connection))
-                    return await ExecuteCore(connection.GameId, connection.UserId, action, ct);
+                    return await operation();
                 LogCommandRefusedNotAdmitted(logger, connection.GameId, connection.UserId);
-                return null;
+                return default;
             },
             ct
         );
