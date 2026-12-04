@@ -33,14 +33,25 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
     private readonly JsonSerializerOptions _wireOptions = hubOptions.Value.PayloadSerializerOptions;
 
     public Task<MemberState?> GetMemberState(GameConnection connection, CancellationToken ct = default) =>
-        RunAdmitted(connection, () => GetMemberStateCore(connection.GameId, connection.UserId, ct), ct);
+        RunIfAdmitted(
+            connection,
+            () => GetMemberStateCore(connection.GameId, connection.UserId, ct),
+            refusal: null,
+            ct
+        );
 
     public Task<int?> Execute(GameConnection connection, string action, CancellationToken ct = default) =>
-        RunAdmitted<int?>(connection, () => ExecuteCore(connection.GameId, connection.UserId, action, ct), ct);
+        RunIfAdmitted(
+            connection,
+            () => ExecuteCore(connection.GameId, connection.UserId, action, ct),
+            refusal: null,
+            ct
+        );
 
-    private Task<T?> RunAdmitted<T>(
+    private Task<T> RunIfAdmitted<T>(
         GameConnection connection,
-        Func<Task<T?>> operation,
+        Func<Task<T>> operation,
+        T refusal,
         CancellationToken ct = default
     ) =>
         mutationGate.Run(
@@ -50,7 +61,7 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
                 if (sessions.IsAdmitted(connection))
                     return await operation();
                 LogCommandRefusedNotAdmitted(logger, connection.GameId, connection.UserId);
-                return default;
+                return refusal;
             },
             ct
         );

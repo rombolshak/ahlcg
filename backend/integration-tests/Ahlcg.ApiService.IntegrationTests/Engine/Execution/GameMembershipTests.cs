@@ -199,7 +199,10 @@ public class GameMembershipTests(AppFixture fixture)
         });
         Assert.NotNull(oldCode);
         Assert.Null(run.Sessions.FindByInviteCode(oldCode));
-        Assert.NotEqual(oldCode, run.Sessions.Find(run.GameId)!.InviteCode);
+        var replacement = run.Sessions.Find(run.GameId)!.InviteCode;
+        Assert.NotNull(replacement);
+        Assert.NotEqual(oldCode, replacement);
+        Assert.Equal(run.GameId, run.Sessions.FindByInviteCode(replacement));
     }
 
     [Fact]
