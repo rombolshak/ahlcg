@@ -62,31 +62,17 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>
         CancellationToken ct
     )
     {
-        var started = timeProvider.GetTimestamp();
-        var outcome = "failed";
-        try
+        for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
-            for (var attempt = 0; attempt < MaxAttempts; attempt++)
+            var envelope = await TryRebuildEnvelope(gameId, capacity, ct);
+            if (envelope is not null)
             {
-                var envelope = await TryRebuildEnvelope(gameId, capacity, ct);
-                if (envelope is not null)
-                {
-                    outcome = "success";
-                    LogEnvelopeRebuilt(logger, gameId, envelope.Engine.GameVersion, reason);
-                    return envelope;
-                }
-                capacity = await ReadCapacity(gameId, ct);
+                LogEnvelopeRebuilt(logger, gameId, envelope.Engine.GameVersion, reason);
+                return envelope;
             }
-            throw new InvalidOperationException("The game changed while rebuilding its state.");
+            capacity = await ReadCapacity(gameId, ct);
         }
-        finally
-        {
-            metrics.RebuildDuration.Record(
-                timeProvider.GetElapsedTime(started).TotalSeconds,
-                new KeyValuePair<string, object?>("outcome", outcome),
-                new KeyValuePair<string, object?>("reason", reason)
-            );
-        }
+        throw new InvalidOperationException("The game changed while rebuilding its state.");
     }
 
     private Task<int?> ReadCapacity(Guid gameId, CancellationToken ct) =>

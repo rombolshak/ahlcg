@@ -11,7 +11,6 @@ using Tablier.Engine.History;
 using Tablier.Games;
 using Tablier.Games.Sessions;
 using Tablier.Games.State;
-using Tablier.Telemetry;
 
 namespace Tablier.Engine.Execution;
 
@@ -26,7 +25,6 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
     IOptions<JsonHubProtocolOptions> hubOptions,
     GameSessions sessions,
     TimeProvider timeProvider,
-    TablierMetrics metrics,
     ILogger<GameEngine<TConfiguration, TState, TView>> logger
 ) : IGameEngine
 #pragma warning restore S2436
@@ -186,24 +184,13 @@ internal sealed partial class GameEngine<TConfiguration, TState, TView>(
 
     private async Task PublishStateChanged(Guid gameId, StoredState<TState> previous, StoredState<TState> next)
     {
-        var started = timeProvider.GetTimestamp();
-        var outcome = "success";
         try
         {
             await SendStateChanged(gameId, previous, next);
         }
         catch (Exception error)
         {
-            outcome = "failed";
             LogPublicationFailed(logger, gameId, next.Version, error);
-        }
-        finally
-        {
-            metrics.PublicationDuration.Record(
-                timeProvider.GetElapsedTime(started).TotalSeconds,
-                new KeyValuePair<string, object?>("outcome", outcome),
-                new KeyValuePair<string, object?>("kind", "state_changed")
-            );
         }
     }
 

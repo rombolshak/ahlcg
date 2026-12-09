@@ -19,7 +19,6 @@ using Tablier.Engine.History;
 using Tablier.Games;
 using Tablier.Games.Sessions;
 using Tablier.Games.State;
-using Tablier.Telemetry;
 
 namespace Ahlcg.ApiService.IntegrationTests.Engine.Execution;
 
@@ -427,7 +426,6 @@ public class GameMembershipTests(AppFixture fixture)
             Options.Create(new JsonHubProtocolOptions()),
             sessions,
             TimeProvider.System,
-            new TablierMetrics(provider.GetRequiredService<IMeterFactory>()),
             NullLogger<GameEngine<FixtureConfiguration, FixtureState, FixtureView>>.Instance
         );
         var result = await engine.Create(owner, Guid.NewGuid().ToString(), JsonElement.Parse("{}"));
