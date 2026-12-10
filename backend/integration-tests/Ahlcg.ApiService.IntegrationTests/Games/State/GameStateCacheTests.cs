@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
+using Ahlcg.Rules.Fixture;
 using StackExchange.Redis;
 using Tablier.Engine.History.Live;
 using Tablier.Games.State;
@@ -14,13 +16,13 @@ public class GameStateCacheTests(AppFixture fixture)
         await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
         var cache = new GameStateCache<TestState>(redis);
         var gameId = Guid.NewGuid();
-        var summary = new HistorySummary(
+        var summary = new RewindSummary(
             3,
             1,
             new Dictionary<string, int> { ["turn"] = 2 },
             new HistoryAction(3, 3, "member", "action")
         );
-        var state = new GameState<TestState>(
+        var state = new GameEnvelope<TestState>(
             Guid.CreateVersion7(),
             7,
             new EngineState(
@@ -41,13 +43,59 @@ public class GameStateCacheTests(AppFixture fixture)
         Assert.Equal(state.Game, loaded.Game);
         Assert.Equal(state.Engine.GameVersion, loaded.Engine.GameVersion);
         Assert.Equal(state.Engine.InviteCode, loaded.Engine.InviteCode);
-        Assert.Equal(state.Engine.Slots, loaded.Engine.Slots);
-        Assert.Equal(summary.Checkpoints, loaded.Engine.History.Checkpoints);
-        Assert.Equal(summary.LastAction, loaded.Engine.History.LastAction);
+        Assert.Equal(state.Engine.Members, loaded.Engine.Members);
+        Assert.Equal(summary.Checkpoints, loaded.Engine.Rewind.Checkpoints);
+        Assert.Equal(summary.LastAction, loaded.Engine.Rewind.LastAction);
 
         await cache.Remove(gameId);
         Assert.Null(await cache.Read(gameId));
         Assert.Equal(42, loaded.Game.Value);
+    }
+
+    [Fact]
+    public async Task Read_MissingRequiredGameProperty_RejectsCachedValue()
+    {
+        await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
+        var cache = new GameStateCache<TestState>(redis);
+        var gameId = Guid.NewGuid();
+        var state = new GameEnvelope<TestState>(
+            Guid.CreateVersion7(),
+            0,
+            new EngineState(0, InviteCode: null, [], RewindSummary.Empty),
+            new TestState(42)
+        );
+        await cache.Write(gameId, state);
+        var database = redis.GetDatabase();
+        var key = GameStateCache<TestState>.GetKey(gameId);
+        var json = (string)(await database.StringGetAsync(key))!;
+        await database.StringSetAsync(key, json.Replace("\"Value\":42", "\"Other\":42", StringComparison.Ordinal));
+
+        await Assert.ThrowsAsync<JsonException>(() => cache.Read(gameId));
+        await cache.Remove(gameId);
+    }
+
+    [Fact]
+    public async Task Read_MissingNestedRulesProperty_RejectsCachedValue()
+    {
+        await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
+        var cache = new GameStateCache<FixtureState>(redis);
+        var gameId = Guid.NewGuid();
+        var state = new GameEnvelope<FixtureState>(
+            Guid.CreateVersion7(),
+            0,
+            new EngineState(0, InviteCode: null, [], RewindSummary.Empty),
+            new FixtureConfigurator().InitializeGame(new FixtureConfiguration(), ["member"], seed: 1)
+        );
+        await cache.Write(gameId, state);
+        var database = redis.GetDatabase();
+        var key = GameStateCache<FixtureState>.GetKey(gameId);
+        var json = (string)(await database.StringGetAsync(key))!;
+        var node = System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        Assert.True(node["Game"]!["Random"]!.AsObject().Remove("S0"));
+        await database.StringSetAsync(key, node.ToJsonString());
+
+        await Assert.ThrowsAsync<JsonException>(() => cache.Read(gameId));
+        await cache.Remove(gameId);
     }
 
     private sealed record TestState(int Value);

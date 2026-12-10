@@ -113,17 +113,52 @@ public class GameMembershipTests(AppFixture fixture)
     }
 
     [Fact]
+    public async Task RemoveMember_AfterCacheWriteAndEvictionFail_RebuildsInTransactionAndRestoresWarmReads()
+    {
+        await using var run = await StartGame();
+        var snapshot = await run.GetSnapshot(run.Connection);
+        Assert.NotNull(snapshot);
+        var knownState = new KnownState(
+            snapshot.Envelope.SyncId,
+            snapshot.Envelope.Version,
+            snapshot.Envelope.Engine.GameVersion
+        );
+        run.Cache.FailWrites = true;
+        run.Cache.FailRemovals = true;
+        Assert.IsType<JoinGameResult.Joined>((await run.Engine.Join(run.Joiner, run.Code)).Value);
+        run.Cache.FailWrites = false;
+        run.Cache.FailRemovals = false;
+
+        Assert.Null(await run.Engine.RemoveMember(run.Connection, run.Joiner, knownState));
+
+        await using var reader = fixture.CreateDbContext();
+        Assert.Equal(2, await reader.GameSteps.CountAsync(step => step.GameId == run.GameId));
+        run.Commands.Commands.Clear();
+        var restored = await run.GetSnapshot(run.Connection);
+        Assert.NotNull(restored);
+        Assert.Equal(2, restored.Envelope.Engine.GameVersion);
+        Assert.Empty(run.Commands.Commands);
+    }
+
+    [Fact]
     public async Task Membership_CacheMiss_WritesAfterCommitBeforeNotifications()
     {
         await using var run = await StartGame();
         Assert.IsType<JoinGameResult.Joined>((await run.Engine.Join(run.Joiner, run.Code)).Value);
-        Assert.Equal(["write", "invite", "state"], run.Clients.Events);
+        Assert.Equal(["write", "state"], run.Clients.Events);
         Assert.False(run.Cache.WroteInsideTransaction);
 
+        var snapshot = await run.GetSnapshot(run.Connection);
+        Assert.NotNull(snapshot);
+        var knownState = new KnownState(
+            snapshot.Envelope.SyncId,
+            snapshot.Envelope.Version,
+            snapshot.Envelope.Engine.GameVersion
+        );
         run.Clients.Events.Clear();
         await run.Cache.Remove(run.GameId);
-        Assert.Null(await run.Engine.RemoveMember(run.Connection, run.Joiner));
-        Assert.Equal(["write", "invite", "state"], run.Clients.Events);
+        Assert.Null(await run.Engine.RemoveMember(run.Connection, run.Joiner, knownState));
+        Assert.Equal(["write", "state"], run.Clients.Events);
         Assert.False(run.Cache.WroteInsideTransaction);
     }
 
@@ -131,9 +166,9 @@ public class GameMembershipTests(AppFixture fixture)
     public async Task GetMemberState_IncompleteCachedValue_RebuildsFromHistory()
     {
         await using var run = await StartGame();
-        await run.Redis.GetDatabase().StringSetAsync($"game-state:{run.GameId}", "{}");
+        await run.Redis.GetDatabase().StringSetAsync(GameStateCache<FixtureState>.GetKey(run.GameId), "{}");
 
-        Assert.NotNull(await run.Engine.GetMemberState(run.Connection));
+        Assert.NotNull(await run.GetSnapshot(run.Connection));
 
         var restored = await run.Cache.Read(run.GameId);
         Assert.NotNull(restored);
@@ -144,32 +179,33 @@ public class GameMembershipTests(AppFixture fixture)
     public async Task GetMemberState_EvictionAndRewind_RebuildsAuthoritativeEnvelope()
     {
         await using var run = await StartGame();
-        Assert.NotNull(await run.Engine.GetMemberState(run.Connection));
+        Assert.NotNull(await run.GetSnapshot(run.Connection));
         var first = await run.Cache.Read(run.GameId);
         Assert.NotNull(first);
         run.Commands.Commands.Clear();
-        Assert.NotNull(await run.Engine.GetMemberState(run.Connection));
-        Assert.Equal(3, run.Commands.Commands.Count);
+        Assert.NotNull(await run.GetSnapshot(run.Connection));
+        Assert.Empty(run.Commands.Commands);
         Assert.Equal(first.SyncId, (await run.Cache.Read(run.GameId))!.SyncId);
         await run.Cache.Remove(run.GameId);
-        Assert.NotNull(await run.Engine.GetMemberState(run.Connection));
+        Assert.NotNull(await run.GetSnapshot(run.Connection));
         var rebuilt = await run.Cache.Read(run.GameId);
         Assert.NotNull(rebuilt);
         Assert.NotEqual(first.SyncId, rebuilt.SyncId);
 
-        Assert.Equal(1, await run.Engine.Execute(run.Connection, FixtureActions.SharedIncrement));
-        Assert.Equal(2, await run.Engine.Execute(run.Connection, FixtureActions.SharedIncrement));
+        Assert.True(await run.Execute(run.Connection, FixtureActions.SharedIncrement));
+        Assert.True(await run.Execute(run.Connection, FixtureActions.SharedIncrement));
         var history = new GameHistory<FixtureState>(run.Db, NullLogger<GameHistory<FixtureState>>.Instance);
         await history.Rewind(run.GameId, expectedVersion: 2, targetVersion: 1);
-        Assert.NotNull(await run.Engine.GetMemberState(run.Connection));
+        await run.Cache.Remove(run.GameId);
+        Assert.NotNull(await run.GetSnapshot(run.Connection));
         var rewound = await run.Cache.Read(run.GameId);
-        var summary = await history.GetHistorySummary(run.GameId, version: 3);
+        var summary = await history.GetRewindSummary(run.GameId, version: 3);
         Assert.NotNull(rewound);
         Assert.NotEqual(rebuilt.SyncId, rewound.SyncId);
         Assert.Equal(3, rewound.Engine.GameVersion);
         Assert.Equal(1, rewound.Game.Shared);
-        Assert.Equal(summary.LastAction, rewound.Engine.History.LastAction);
-        Assert.Equal(summary.Checkpoints, rewound.Engine.History.Checkpoints);
+        Assert.Equal(summary.LastAction, rewound.Engine.Rewind.LastAction);
+        Assert.Equal(summary.Checkpoints, rewound.Engine.Rewind.Checkpoints);
     }
 
     [Fact]
@@ -203,7 +239,7 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.IsType<JoinGameResult.Joined>((await run.Engine.Join(run.Joiner, run.Code)).Value);
         run.Failure.FailAppend = true;
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => run.Engine.RemoveMember(run.Connection, run.Joiner));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.RemoveMember(run.Connection, run.Joiner));
 
         await using var reader = fixture.CreateDbContext();
         Assert.True(await reader.GameMembers.AnyAsync(m => m.GameId == run.GameId && m.UserId == run.Joiner));
@@ -221,7 +257,7 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.IsType<JoinGameResult.Joined>((await run.Engine.Join(run.Joiner, run.Code)).Value);
         run.Failure.FailCommit = true;
 
-        Assert.Null(await run.Engine.RemoveMember(run.Connection, run.Joiner));
+        Assert.Null(await run.RemoveMember(run.Connection, run.Joiner));
 
         await using var reader = fixture.CreateDbContext();
         Assert.False(await reader.GameMembers.AnyAsync(m => m.GameId == run.GameId && m.UserId == run.Joiner));
@@ -248,7 +284,7 @@ public class GameMembershipTests(AppFixture fixture)
             return Task.CompletedTask;
         };
 
-        Assert.Null(await run.Engine.RemoveMember(run.Connection, run.Joiner));
+        Assert.Null(await run.RemoveMember(run.Connection, run.Joiner));
 
         Assert.True(run.Commands.VerificationSnapshotRead);
         Assert.Equal(1, run.Clients.StateChanges);
@@ -269,7 +305,7 @@ public class GameMembershipTests(AppFixture fixture)
                 && await db.GameSteps.AnyAsync(s => s.GameId == run.GameId && s.Version == 2 && s.IsIrreversible);
         };
 
-        Assert.Null(await run.Engine.RemoveMember(run.Connection, run.Connection.UserId));
+        Assert.Null(await run.RemoveMember(run.Connection, run.Connection.UserId));
 
         Assert.True(committedBeforeExit);
         Assert.Equal(1, run.Clients.Exits);
@@ -301,10 +337,9 @@ public class GameMembershipTests(AppFixture fixture)
         }
         run.Clients.StateChanges = 0;
         run.Clients.Exits = 0;
-        run.Clients.InviteChanges = 0;
         run.Failure.FailAfterCommit = true;
 
-        Assert.Null(await run.Engine.RemoveMember(run.Connection, run.Joiner));
+        Assert.Null(await run.RemoveMember(run.Connection, run.Joiner));
 
         await using var reader = fixture.CreateDbContext();
         Assert.False(await reader.GameMembers.AnyAsync(m => m.GameId == run.GameId && m.UserId == run.Joiner));
@@ -315,15 +350,14 @@ public class GameMembershipTests(AppFixture fixture)
         var steps = await reader.GameSteps.Where(s => s.GameId == run.GameId).OrderBy(s => s.Version).ToListAsync();
         Assert.Equal(2, steps.Count);
         Assert.True(steps[1].IsIrreversible);
-        Assert.Equal(2, (await run.Engine.GetMemberState(run.Connection))!.Version);
+        Assert.Equal(2, (await run.GetSnapshot(run.Connection))!.Envelope.Engine.GameVersion);
         Assert.Null(await run.Engine.GetMembers(first));
-        Assert.Null(await run.Engine.GetMemberState(first));
-        Assert.Null(await run.Engine.Execute(second, "shared:inc"));
-        Assert.Equal(MemberCommandRefusal.NotAMember, await run.Engine.SetMemberCount(first, 2));
+        Assert.Null(await run.GetSnapshot(first));
+        Assert.False(await run.Execute(second, "shared:inc"));
+        Assert.Equal(MemberCommandRefusal.NotAMember, await run.SetMemberCount(first, 2));
         Assert.Equal(4, run.Groups.Removals.Count);
         Assert.Equal(1, run.Clients.StateChanges);
         Assert.Equal(1, run.Clients.Exits);
-        Assert.Equal(1, run.Clients.InviteChanges);
         Assert.All(new[] { first, second }, tab =>
         {
             Assert.Contains((tab.ConnectionId, run.GameId.ToString()), run.Groups.Removals);
@@ -361,7 +395,6 @@ public class GameMembershipTests(AppFixture fixture)
         }
         run.Clients.StateChanges = 0;
         run.Clients.Exits = 0;
-        run.Clients.InviteChanges = 0;
         run.Failure.AfterCommit = async () =>
         {
             await using var db = fixture.CreateDbContext();
@@ -369,7 +402,7 @@ public class GameMembershipTests(AppFixture fixture)
         };
         run.Failure.FailAfterCommit = true;
 
-        Assert.Null(await run.Engine.RemoveMember(run.Connection, run.Joiner));
+        Assert.Null(await run.RemoveMember(run.Connection, run.Joiner));
 
         await using var reader = fixture.CreateDbContext();
         Assert.Single(await reader.GameMembers.Where(m => m.GameId == run.GameId).ToListAsync());
@@ -384,7 +417,6 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.Null(await run.Engine.GetMembers(second));
         Assert.Equal(4, run.Groups.Removals.Count);
         Assert.Equal(1, run.Clients.Exits);
-        Assert.Equal(1, run.Clients.InviteChanges);
         Assert.Equal(2, run.Clients.StateChanges);
         Assert.Null(run.Sessions.FindByInviteCode(oldCode));
         var replacement = run.Sessions.Find(run.GameId)!.InviteCode;
@@ -482,6 +514,26 @@ public class GameMembershipTests(AppFixture fixture)
         CommandRecorder Commands
     ) : IAsyncDisposable
     {
+        public Task<MemberSnapshot?> GetSnapshot(GameConnection connection) =>
+            Engine.GetSnapshot(connection, knownState: null);
+
+        private async Task<KnownState> GetKnownState()
+        {
+            var snapshot = await GetSnapshot(Connection);
+            Assert.NotNull(snapshot);
+            var envelope = snapshot.Envelope;
+            return new KnownState(envelope.SyncId, envelope.Version, envelope.Engine.GameVersion);
+        }
+
+        public async Task<MemberCommandRefusal?> RemoveMember(GameConnection connection, string member) =>
+            await Engine.RemoveMember(connection, member, await GetKnownState());
+
+        public async Task<MemberCommandRefusal?> SetMemberCount(GameConnection connection, int count) =>
+            await Engine.SetMemberCount(connection, count, await GetKnownState());
+
+        public async Task<bool> Execute(GameConnection connection, string action) =>
+            await Engine.Execute(connection, action, await GetKnownState());
+
         public async ValueTask DisposeAsync()
         {
             await Db.DisposeAsync();
@@ -521,13 +573,14 @@ public class GameMembershipTests(AppFixture fixture)
     ) : IGameStateCache<FixtureState>
     {
         public bool FailWrites { get; set; }
+        public bool FailRemovals { get; set; }
         public int Removals { get; private set; }
         public bool WroteInsideTransaction { get; private set; }
 
-        public Task<GameState<FixtureState>?> Read(Guid gameId, CancellationToken ct = default) =>
+        public Task<GameEnvelope<FixtureState>?> Read(Guid gameId, CancellationToken ct = default) =>
             inner.Read(gameId, ct);
 
-        public Task Write(Guid gameId, GameState<FixtureState> state, CancellationToken ct = default)
+        public Task Write(Guid gameId, GameEnvelope<FixtureState> state, CancellationToken ct = default)
         {
             WroteInsideTransaction |= db.Database.CurrentTransaction is not null;
             clients.Events.Add("write");
@@ -539,7 +592,9 @@ public class GameMembershipTests(AppFixture fixture)
         public Task Remove(Guid gameId, CancellationToken ct = default)
         {
             Removals++;
-            return inner.Remove(gameId, ct);
+            return FailRemovals
+                ? throw new InvalidOperationException("Injected cache eviction failure.")
+                : inner.Remove(gameId, ct);
         }
     }
 
@@ -554,7 +609,6 @@ public class GameMembershipTests(AppFixture fixture)
     {
         public int StateChanges { get; set; }
         public int Exits { get; set; }
-        public int InviteChanges { get; set; }
         public List<string> Events { get; } = [];
         public Func<Task>? BeforeExit { get; set; }
         public IGameClient All => inner.All;
@@ -580,23 +634,14 @@ public class GameMembershipTests(AppFixture fixture)
 
     private sealed class RecordingClient(IGameClient inner, RecordingClients recording) : IGameClient
     {
-        public Task MemberConnected(string userId) => inner.MemberConnected(userId);
-
-        public Task MemberDisconnected(string userId) => inner.MemberDisconnected(userId);
-
-        public Task StateChanged(StateChange change)
+        public Task EnvelopeChanged(EnvelopeDelta delta)
         {
             recording.StateChanges++;
             recording.Events.Add("state");
-            return inner.StateChanged(change);
+            return inner.EnvelopeChanged(delta);
         }
 
-        public Task InviteCodeChanged(string? code)
-        {
-            recording.InviteChanges++;
-            recording.Events.Add("invite");
-            return inner.InviteCodeChanged(code);
-        }
+        public Task ResetRequired() => inner.ResetRequired();
 
         public async Task Exit(ExitReason reason)
         {

@@ -33,11 +33,16 @@ public class GameStepLoopTests(AppFixture fixture)
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}");
         await connection.StartAsync();
 
-        var sync = await connection.InvokeAsync<JsonElement?>(nameof(GameHub.GetState));
+        var sync = await connection.InvokeAsync<JsonElement?>(nameof(GameHub.GetState), (object?)null);
 
         Assert.NotNull(sync);
-        Assert.Equal(0, sync.Value.GetProperty("version").GetInt32());
-        var view = sync.Value.GetProperty("view");
+        var envelope = sync.Value.GetProperty("envelope");
+        Assert.NotEqual(Guid.Empty, envelope.GetProperty("syncId").GetGuid());
+        Assert.False(envelope.TryGetProperty("memberId", out _));
+        Assert.False(envelope.GetProperty("engine").TryGetProperty("rewind", out _));
+        Assert.Equal(JsonValueKind.Object, envelope.GetProperty("engine").GetProperty("rewindTargets").ValueKind);
+        Assert.Equal(0, sync.Value.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
+        var view = sync.Value.GetProperty("envelope").GetProperty("game");
         Assert.Equal(0, view.GetProperty("shared").GetInt32());
         Assert.Equal(0, view.GetProperty("ownSecret").GetInt32());
         Assert.Equal(JsonValueKind.Null, view.GetProperty("revealed").ValueKind);
@@ -54,7 +59,7 @@ public class GameStepLoopTests(AppFixture fixture)
         var gameId = await HubTestSupport.CreateGame(client);
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}");
         await connection.StartAsync();
-        var sync = await connection.InvokeAsync<JsonElement?>(nameof(GameHub.GetState));
+        var sync = await connection.InvokeAsync<JsonElement?>(nameof(GameHub.GetState), (object?)null);
         Assert.NotNull(sync);
 
         var shared = Apply(sync.Value, "shared:inc");
@@ -99,11 +104,16 @@ public class GameStepLoopTests(AppFixture fixture)
         await using var game = await StartGameAsync();
         var sync = await game.GetStateAsync();
 
-        var executed = await game.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc");
+        var executed = await game.ExecuteAsync("shared:inc");
 
         var change = await game.NextChangeAsync();
-        Assert.Equal(change.GetProperty("version").GetInt32(), executed);
-        Assert.Equal(1, change.GetProperty("version").GetInt32());
+        Assert.True(executed);
+        Assert.Equal(
+            sync.GetProperty("envelope").GetProperty("version").GetInt32() + 1,
+            change.GetProperty("version").GetInt32()
+        );
+        Assert.Equal(JsonValueKind.Array, change.GetProperty("enginePatch").ValueKind);
+        Assert.Equal(JsonValueKind.Array, change.GetProperty("gamePatch").ValueKind);
         Assert.Equal(1, ApplyView(sync, change)["shared"]!.GetValue<int>());
         var actions = change.GetProperty("actions").EnumerateObject().Select(a => a.Name);
         Assert.Equal(OfferedActions.Order(StringComparer.Ordinal), actions.Order(StringComparer.Ordinal));
@@ -121,13 +131,15 @@ public class GameStepLoopTests(AppFixture fixture)
         var sync = await game.GetStateAsync();
         var promised = Apply(sync, action);
 
-        await game.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), action);
+        await game.ExecuteAsync(action);
 
         var firstChange = await game.NextChangeAsync();
         var actual =
             action == "reveal"
                 ? ApplyView(sync, firstChange)
-                : JsonNode.Parse((await game.GetStateAsync()).GetProperty("view").GetRawText())!;
+                : JsonNode.Parse(
+                    (await game.GetStateAsync()).GetProperty("envelope").GetProperty("game").GetRawText()
+                )!;
         Assert.True(JsonNode.DeepEquals(promised, actual));
     }
 
@@ -136,9 +148,9 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         await using var game = await StartGameAsync();
 
-        var executed = await game.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "nope");
+        var executed = await game.ExecuteAsync("nope");
 
-        Assert.Null(executed);
+        Assert.False(executed);
         Assert.False(await game.HasChangeWithin(TimeSpan.FromMilliseconds(500)));
         await using var db = fixture.CreateDbContext();
         Assert.False(await db.GameSteps.AnyAsync(s => s.GameId == game.GameId));
@@ -150,14 +162,17 @@ public class GameStepLoopTests(AppFixture fixture)
         await using var game = await StartGameAsync();
         var sync = await game.GetStateAsync();
 
-        var executed = await game.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "reveal");
+        var executed = await game.ExecuteAsync("reveal");
 
-        Assert.Equal(1, executed);
+        Assert.True(executed);
         var pending = await game.NextChangeAsync();
         var advanced = await game.NextChangeAsync();
-        Assert.Equal(1, pending.GetProperty("version").GetInt32());
+        Assert.Equal(
+            sync.GetProperty("envelope").GetProperty("version").GetInt32() + 1,
+            pending.GetProperty("version").GetInt32()
+        );
         Assert.Empty(pending.GetProperty("actions").EnumerateObject());
-        Assert.Equal(2, advanced.GetProperty("version").GetInt32());
+        Assert.Equal(pending.GetProperty("version").GetInt32() + 1, advanced.GetProperty("version").GetInt32());
         Assert.Empty(ApplyView(sync, pending)["actingPlayers"]!.AsArray());
         var advancedView = ApplyView(sync, pending, advanced);
         Assert.Equal([game.UserId], advancedView["actingPlayers"]!.AsArray().Select(p => p!.GetValue<string>()));
@@ -172,13 +187,17 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         await using var first = await StartGameAsync();
         await using var second = await first.ConnectAgainAsync();
-
-        var results = await Task.WhenAll(
-            first.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc"),
-            second.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc")
+        var before = await first.GetStateAsync();
+        var secondState = await second.GetStateAsync();
+        Assert.Equal(
+            before.GetProperty("envelope").GetProperty("version").GetInt32(),
+            secondState.GetProperty("envelope").GetProperty("version").GetInt32()
         );
+        Assert.False(await first.HasChangeWithin(TimeSpan.FromMilliseconds(500)));
 
-        Assert.Equal([1, 2], results.Order());
+        var results = await Task.WhenAll(first.ExecuteAsync("shared:inc"), second.ExecuteAsync("shared:inc"));
+
+        Assert.All(results, Assert.True);
         await using var db = fixture.CreateDbContext();
         var versions = await db
             .GameSteps.Where(s => s.GameId == first.GameId)
@@ -187,22 +206,62 @@ public class GameStepLoopTests(AppFixture fixture)
             .ToListAsync();
         Assert.Equal([1, 2], versions);
         var sync = await first.GetStateAsync();
-        Assert.Equal(2, sync.GetProperty("version").GetInt32());
-        Assert.Equal(2, sync.GetProperty("view").GetProperty("shared").GetInt32());
+        Assert.Equal(2, sync.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
+        Assert.Equal(2, sync.GetProperty("envelope").GetProperty("game").GetProperty("shared").GetInt32());
     }
 
     [Fact]
     public async Task GetState_AfterExecute_ReportsTheLatestCommittedVersion()
     {
         await using var game = await StartGameAsync();
-        await game.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "reveal");
-        await game.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc");
+        await game.ExecuteAsync("reveal");
+        await game.ExecuteAsync("shared:inc");
 
         var sync = await game.GetStateAsync();
 
         await using var db = fixture.CreateDbContext();
         var latest = await db.GameSteps.Where(s => s.GameId == game.GameId).MaxAsync(s => s.Version);
-        Assert.Equal(latest, sync.GetProperty("version").GetInt32());
+        Assert.Equal(latest, sync.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
+    }
+
+    [Fact]
+    public async Task Join_OpenSeat_PublishesRosterInviteAndGameTogether()
+    {
+        await using var owner = await StartGameAsync();
+        var initial = await owner.GetStateAsync();
+        Assert.Null(
+            await owner.Connection.InvokeAsync<string?>(
+                nameof(GameHub.SetMemberCount),
+                2,
+                HubTestSupport.GetKnownState(initial)
+            )
+        );
+        var capacityChange = await owner.NextChangeAsync();
+        Assert.Equal(JsonValueKind.Null, capacityChange.GetProperty("actions").ValueKind);
+        Assert.Empty(capacityChange.GetProperty("gamePatch").EnumerateArray());
+        var before = await owner.GetStateAsync();
+        var code = before.GetProperty("envelope").GetProperty("engine").GetProperty("inviteCode").GetString();
+        Assert.NotNull(code);
+        var cookies = new CookieContainer();
+        using var client = fixture.CreateClient(cookies);
+        var newcomer = await HubTestSupport.LoginAnonymously(fixture, client);
+
+        (
+            await client.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(code))
+        ).EnsureSuccessStatusCode();
+
+        var change = await owner.NextChangeAsync();
+        Assert.Equal(
+            before.GetProperty("envelope").GetProperty("version").GetInt32() + 1,
+            change.GetProperty("version").GetInt32()
+        );
+        var engine = JsonNode.Parse(before.GetProperty("envelope").GetProperty("engine").GetRawText())!;
+        var result = change.GetProperty("enginePatch").Deserialize<JsonPatch>()!.Apply(engine);
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.Null(result.Result!["inviteCode"]);
+        Assert.Contains(result.Result["members"]!.AsArray(), slot => slot!["userId"]?.GetValue<string>() == newcomer);
+        Assert.Equal(nameof(SecretSign.Zero), ApplyView(before, change)["others"]![newcomer]!.GetValue<string>());
+        Assert.False(await owner.HasChangeWithin(TimeSpan.FromMilliseconds(500)));
     }
 
     [Fact]
@@ -214,11 +273,11 @@ public class GameStepLoopTests(AppFixture fixture)
 
         var sync = await newcomer.GetStateAsync();
 
-        Assert.Equal(0, sync.GetProperty("view").GetProperty("ownSecret").GetInt32());
+        Assert.Equal(0, sync.GetProperty("envelope").GetProperty("game").GetProperty("ownSecret").GetInt32());
         var actions = sync.GetProperty("actions").EnumerateObject().Select(a => a.Name);
         Assert.Equal(OfferedActions.Order(StringComparer.Ordinal), actions.Order(StringComparer.Ordinal));
         var change = await owner.NextChangeAsync();
-        Assert.Equal(1, change.GetProperty("version").GetInt32());
+        Assert.True(change.GetProperty("version").GetInt32() > 0);
         var others = ApplyView(ownerSync, change)["others"]!.AsObject();
         Assert.Equal(nameof(SecretSign.Zero), others[newcomer.UserId]!.GetValue<string>());
         Assert.False(await newcomer.HasChangeWithin(TimeSpan.FromMilliseconds(500)));
@@ -233,13 +292,16 @@ public class GameStepLoopTests(AppFixture fixture)
         var ownerSync = await owner.GetStateAsync();
         var memberSync = await member.GetStateAsync();
 
-        var executed = await owner.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc");
+        var executed = await owner.ExecuteAsync("shared:inc");
 
-        Assert.Equal(2, executed);
+        Assert.True(executed);
         var ownerChange = await owner.NextChangeAsync();
         var memberChange = await member.NextChangeAsync();
-        Assert.Equal(2, ownerChange.GetProperty("version").GetInt32());
-        Assert.Equal(2, memberChange.GetProperty("version").GetInt32());
+        Assert.Equal(
+            ownerSync.GetProperty("envelope").GetProperty("version").GetInt32() + 1,
+            ownerChange.GetProperty("version").GetInt32()
+        );
+        Assert.Equal(ownerChange.GetProperty("version").GetInt32(), memberChange.GetProperty("version").GetInt32());
         Assert.Equal(1, ApplyView(ownerSync, ownerChange)["shared"]!.GetValue<int>());
         Assert.Equal(1, ApplyView(memberSync, memberChange)["shared"]!.GetValue<int>());
     }
@@ -252,26 +314,26 @@ public class GameStepLoopTests(AppFixture fixture)
         await using var __ = member;
         var before = await member.GetStateAsync();
 
-        await owner.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "secret:inc");
-        await owner.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "secret:inc");
+        await owner.ExecuteAsync("secret:inc");
+        await owner.ExecuteAsync("secret:inc");
 
         var changes = new[] { await member.NextChangeAsync(), await member.NextChangeAsync() };
         var after = await member.GetStateAsync();
         foreach (var held in new[] { before, after })
         {
-            AssertOthersHoldOnlySigns(held.GetProperty("view"));
+            AssertOthersHoldOnlySigns(held.GetProperty("envelope").GetProperty("game"));
             foreach (var patch in held.GetProperty("actions").EnumerateObject())
                 AssertPatchHoldsOnlySigns(patch.Value, owner.UserId);
         }
 
         foreach (var change in changes)
         {
-            AssertPatchHoldsOnlySigns(change.GetProperty("viewPatch"), owner.UserId);
+            AssertPatchHoldsOnlySigns(change.GetProperty("gamePatch"), owner.UserId);
             foreach (var patch in change.GetProperty("actions").EnumerateObject())
                 AssertPatchHoldsOnlySigns(patch.Value, owner.UserId);
         }
 
-        var view = after.GetProperty("view");
+        var view = after.GetProperty("envelope").GetProperty("game");
         Assert.Equal(0, view.GetProperty("ownSecret").GetInt32());
         Assert.Equal(nameof(SecretSign.Positive), view.GetProperty("others").GetProperty(owner.UserId).GetString());
     }
@@ -283,15 +345,34 @@ public class GameStepLoopTests(AppFixture fixture)
         await using var _ = owner;
         await using var __ = member;
         var ownerSync = await owner.GetStateAsync();
-        var response = await owner.Connection.InvokeAsync<string?>(nameof(GameHub.RemoveMember), member.UserId);
+        var response = await owner.Connection.InvokeAsync<string?>(
+            nameof(GameHub.RemoveMember),
+            member.UserId,
+            HubTestSupport.GetKnownState(ownerSync)
+        );
 
         Assert.Null(response);
         var change = await owner.NextChangeAsync();
-        Assert.Equal(2, change.GetProperty("version").GetInt32());
+        Assert.Equal(
+            ownerSync.GetProperty("envelope").GetProperty("version").GetInt32() + 1,
+            change.GetProperty("version").GetInt32()
+        );
         var others = ApplyView(ownerSync, change)["others"]!.AsObject();
         Assert.False(others.ContainsKey(member.UserId));
+        var engine = JsonNode.Parse(ownerSync.GetProperty("envelope").GetProperty("engine").GetRawText())!;
+        var result = change.GetProperty("enginePatch").Deserialize<JsonPatch>()!.Apply(engine);
+        Assert.True(result.IsSuccess, result.Error);
+        Assert.DoesNotContain(result.Result!["members"]!.AsArray(), slot =>
+            slot?["userId"]?.GetValue<string>() == member.UserId
+        );
         Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(member.Exited));
-        Assert.Null(await member.Connection.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc"));
+        Assert.False(
+            await member.Connection.InvokeAsync<bool>(
+                nameof(GameHub.Execute),
+                "shared:inc",
+                HubTestSupport.GetKnownState(ownerSync)
+            )
+        );
     }
 
     [Fact]
@@ -307,7 +388,7 @@ public class GameStepLoopTests(AppFixture fixture)
         string[] expected = [.. new[] { owner.UserId, member.UserId }.Order(StringComparer.Ordinal)];
         foreach (var sync in new[] { ownerSync, memberSync })
         {
-            var acting = sync.GetProperty("view").GetProperty("actingPlayers").EnumerateArray();
+            var acting = sync.GetProperty("envelope").GetProperty("game").GetProperty("actingPlayers").EnumerateArray();
             Assert.Equal(expected, acting.Select(p => p.GetString()));
         }
     }
@@ -319,13 +400,22 @@ public class GameStepLoopTests(AppFixture fixture)
         using var owner = fixture.CreateClient(ownerCookies);
         await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await HubTestSupport.CreateGame(owner);
-        var ownerCodes = Channel.CreateUnbounded<string?>();
         await using var ownerConnection = HubTestSupport.BuildConnection(fixture, ownerCookies, $"gameId={gameId}");
-        ownerConnection.On<string?>(nameof(IGameClient.InviteCodeChanged), code => ownerCodes.Writer.TryWrite(code));
         await ownerConnection.StartAsync();
-        Assert.Null(await HubTestSupport.AwaitWithTimeout(ownerCodes.Reader.ReadAsync().AsTask()));
-        Assert.Null(await ownerConnection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 2));
-        var code = await HubTestSupport.AwaitWithTimeout(ownerCodes.Reader.ReadAsync().AsTask());
+        var initial = await HubTestSupport.GetSnapshot(ownerConnection);
+        Assert.Equal(
+            JsonValueKind.Null,
+            initial.GetProperty("envelope").GetProperty("engine").GetProperty("inviteCode").ValueKind
+        );
+        Assert.Null(
+            await ownerConnection.InvokeAsync<string?>(
+                nameof(GameHub.SetMemberCount),
+                2,
+                HubTestSupport.GetKnownState(initial)
+            )
+        );
+        var opened = await HubTestSupport.GetSnapshot(ownerConnection);
+        var code = opened.GetProperty("envelope").GetProperty("engine").GetProperty("inviteCode").GetString();
         Assert.NotNull(code);
         Assert.Equal(6, code.Length);
 
@@ -335,13 +425,18 @@ public class GameStepLoopTests(AppFixture fixture)
         var join = await joiner.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(code));
         join.EnsureSuccessStatusCode();
 
-        var closed = await HubTestSupport.AwaitWithTimeout(ownerCodes.Reader.ReadAsync().AsTask());
-        Assert.Null(closed);
-        var joinerCodes = Channel.CreateUnbounded<string?>();
+        var closed = await HubTestSupport.GetSnapshot(ownerConnection);
+        Assert.Equal(
+            JsonValueKind.Null,
+            closed.GetProperty("envelope").GetProperty("engine").GetProperty("inviteCode").ValueKind
+        );
         await using var joinerConnection = HubTestSupport.BuildConnection(fixture, joinerCookies, $"gameId={gameId}");
-        joinerConnection.On<string?>(nameof(IGameClient.InviteCodeChanged), c => joinerCodes.Writer.TryWrite(c));
         await joinerConnection.StartAsync();
-        Assert.Null(await HubTestSupport.AwaitWithTimeout(joinerCodes.Reader.ReadAsync().AsTask()));
+        var joined = await HubTestSupport.GetSnapshot(joinerConnection);
+        Assert.Equal(
+            JsonValueKind.Null,
+            joined.GetProperty("envelope").GetProperty("engine").GetProperty("inviteCode").ValueKind
+        );
     }
 
     private async Task<GameRun> StartGameAsync()
@@ -358,7 +453,14 @@ public class GameStepLoopTests(AppFixture fixture)
         var cookies = new CookieContainer();
         using var client = fixture.CreateClient(cookies);
         var userId = await HubTestSupport.LoginAnonymously(fixture, client);
-        Assert.Null(await owner.Connection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 2));
+        Assert.Null(
+            await owner.Connection.InvokeAsync<string?>(
+                nameof(GameHub.SetMemberCount),
+                2,
+                HubTestSupport.GetKnownState(await owner.GetStateAsync())
+            )
+        );
+        await owner.NextChangeAsync();
         string? code;
         do
         {
@@ -375,6 +477,7 @@ public class GameStepLoopTests(AppFixture fixture)
         var member = await JoinMember(owner);
         await member.GetStateAsync();
         await owner.NextChangeAsync();
+        await owner.NextChangeAsync();
         return (owner, member);
     }
 
@@ -382,8 +485,8 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         private readonly AppFixture _fixture;
         private readonly Channel<JsonElement> _changes = Channel.CreateUnbounded<JsonElement>();
-        private readonly Channel<string?> _invites = Channel.CreateUnbounded<string?>();
         private readonly TaskCompletionSource<string> _exited = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _snapshotVersion = -1;
 
         private GameRun(
             AppFixture fixture,
@@ -398,8 +501,7 @@ public class GameStepLoopTests(AppFixture fixture)
             GameId = gameId;
             UserId = userId;
             Connection = connection;
-            connection.On<JsonElement>(nameof(IGameClient.StateChanged), change => _changes.Writer.TryWrite(change));
-            connection.On<string?>(nameof(IGameClient.InviteCodeChanged), code => _invites.Writer.TryWrite(code));
+            connection.On<JsonElement>(nameof(IGameClient.EnvelopeChanged), change => _changes.Writer.TryWrite(change));
             connection.On<string>(nameof(IGameClient.Exit), reason => _exited.TrySetResult(reason));
         }
 
@@ -430,24 +532,43 @@ public class GameStepLoopTests(AppFixture fixture)
 
         public async Task<JsonElement> GetStateAsync()
         {
-            var sync = await Connection.InvokeAsync<JsonElement?>(nameof(GameHub.GetState));
+            var sync = await Connection.InvokeAsync<JsonElement?>(nameof(GameHub.GetState), (object?)null);
             Assert.NotNull(sync);
+            _snapshotVersion = sync.Value.GetProperty("envelope").GetProperty("version").GetInt32();
             return sync.Value;
         }
 
         public async Task<string?> ReadNextInvite() =>
-            await HubTestSupport.AwaitWithTimeout(_invites.Reader.ReadAsync().AsTask());
+            (await GetStateAsync()).GetProperty("envelope").GetProperty("engine").GetProperty("inviteCode").GetString();
 
-        public async Task<JsonElement> NextChangeAsync() =>
-            await HubTestSupport.AwaitWithTimeout(_changes.Reader.ReadAsync().AsTask());
+        public async Task<bool> ExecuteAsync(string action) =>
+            await Connection.InvokeAsync<bool>(
+                nameof(GameHub.Execute),
+                action,
+                HubTestSupport.GetKnownState(await GetStateAsync())
+            );
+
+        public async Task<JsonElement> NextChangeAsync()
+        {
+            JsonElement change;
+            do
+            {
+                change = await HubTestSupport.AwaitWithTimeout(_changes.Reader.ReadAsync().AsTask());
+            } while (change.GetProperty("version").GetInt32() <= _snapshotVersion);
+            return change;
+        }
 
         public async Task<bool> HasChangeWithin(TimeSpan wait)
         {
             using var timeout = new CancellationTokenSource(wait);
             try
             {
-                await _changes.Reader.ReadAsync(timeout.Token);
-                return true;
+                while (true)
+                {
+                    var change = await _changes.Reader.ReadAsync(timeout.Token);
+                    if (change.GetProperty("version").GetInt32() > _snapshotVersion)
+                        return true;
+                }
             }
             catch (OperationCanceledException)
             {
@@ -479,10 +600,10 @@ public class GameStepLoopTests(AppFixture fixture)
 
     private static JsonNode ApplyView(JsonElement sync, params JsonElement[] changes)
     {
-        var view = JsonNode.Parse(sync.GetProperty("view").GetRawText())!;
+        var view = JsonNode.Parse(sync.GetProperty("envelope").GetProperty("game").GetRawText())!;
         foreach (var change in changes)
         {
-            var result = change.GetProperty("viewPatch").Deserialize<JsonPatch>()!.Apply(view);
+            var result = change.GetProperty("gamePatch").Deserialize<JsonPatch>()!.Apply(view);
             Assert.True(result.IsSuccess, result.Error);
             view = result.Result!;
         }
@@ -492,7 +613,7 @@ public class GameStepLoopTests(AppFixture fixture)
 
     private static JsonNode Apply(JsonElement sync, string action)
     {
-        var view = JsonNode.Parse(sync.GetProperty("view").GetRawText())!;
+        var view = JsonNode.Parse(sync.GetProperty("envelope").GetProperty("game").GetRawText())!;
         var patch = sync.GetProperty("actions").GetProperty(action).Deserialize<JsonPatch>()!;
         var result = patch.Apply(view);
         Assert.True(result.IsSuccess, result.Error);

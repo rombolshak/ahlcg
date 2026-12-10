@@ -39,7 +39,7 @@ internal interface IGameHistory<TState>
         CancellationToken ct = default
     );
 
-    Task<HistorySummary> GetHistorySummary(Guid gameId, int version, CancellationToken ct = default);
+    Task<RewindSummary> GetRewindSummary(Guid gameId, int version, CancellationToken ct = default);
 
     Task<IReadOnlySet<string>> GetActorsForRange(
         Guid gameId,

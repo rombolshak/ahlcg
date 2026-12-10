@@ -234,7 +234,7 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
         return restored;
     }
 
-    public async Task<HistorySummary> GetHistorySummary(Guid gameId, int version, CancellationToken ct = default)
+    public async Task<RewindSummary> GetRewindSummary(Guid gameId, int version, CancellationToken ct = default)
     {
         try
         {

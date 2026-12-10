@@ -4,5 +4,6 @@ public enum MemberCommandRefusal
 {
     NotAMember,
     BelowMemberCount,
+    OutsideAllowedRange,
     LastMember,
 }

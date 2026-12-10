@@ -43,39 +43,50 @@ internal sealed class MeteredGameEngine(IGameEngine inner, TablierMetrics metric
             result => result is null ? OutcomeRefused : OutcomeOk
         );
 
+    public Task<MemberSnapshot?> GetSnapshot(
+        GameConnection connection,
+        KnownState? knownState,
+        CancellationToken ct = default
+    ) =>
+        MeasureAsync(
+            "get_member_state",
+            () => inner.GetSnapshot(connection, knownState, ct),
+            state => state is null ? OutcomeRefused : OutcomeOk
+        );
+
+    public Task<bool> Execute(
+        GameConnection connection,
+        string action,
+        KnownState knownState,
+        CancellationToken ct = default
+    ) =>
+        MeasureAsync(
+            "execute",
+            () => inner.Execute(connection, action, knownState, ct),
+            result => result ? OutcomeOk : OutcomeRefused
+        );
+
     public Task<MemberCommandRefusal?> RemoveMember(
         GameConnection connection,
         string member,
+        KnownState knownState,
         CancellationToken ct = default
     ) =>
         MeasureAsync(
             "remove_member",
-            () => inner.RemoveMember(connection, member, ct),
+            () => inner.RemoveMember(connection, member, knownState, ct),
             result => result is null ? OutcomeOk : OutcomeRefused
         );
 
     public Task<MemberCommandRefusal?> SetMemberCount(
         GameConnection connection,
         int count,
+        KnownState knownState,
         CancellationToken ct = default
     ) =>
         MeasureAsync(
             "set_member_count",
-            () => inner.SetMemberCount(connection, count, ct),
+            () => inner.SetMemberCount(connection, count, knownState, ct),
             result => result is null ? OutcomeOk : OutcomeRefused
-        );
-
-    public Task<MemberState?> GetMemberState(GameConnection connection, CancellationToken ct = default) =>
-        MeasureAsync(
-            "get_member_state",
-            () => inner.GetMemberState(connection, ct),
-            state => state is null ? OutcomeRefused : OutcomeOk
-        );
-
-    public Task<int?> Execute(GameConnection connection, string action, CancellationToken ct = default) =>
-        MeasureAsync(
-            "execute",
-            () => inner.Execute(connection, action, ct),
-            version => version is null ? OutcomeRefused : OutcomeOk
         );
 }

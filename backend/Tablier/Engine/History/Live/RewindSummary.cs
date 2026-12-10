@@ -7,7 +7,7 @@ namespace Tablier.Engine.History.Live;
 internal sealed record HistoryAction(int Version, int SourceVersion, string Actor, string Action);
 #pragma warning restore MA0048
 
-internal sealed record HistorySummary(
+internal sealed record RewindSummary(
     int GameVersion,
     int BarrierVersion,
     IReadOnlyDictionary<string, int> Checkpoints,
@@ -17,9 +17,9 @@ internal sealed record HistorySummary(
     public IReadOnlyDictionary<string, int> Checkpoints { get; } =
         Checkpoints.ToImmutableDictionary(StringComparer.Ordinal);
 
-    public static HistorySummary Empty { get; } = new(0, 0, ImmutableDictionary<string, int>.Empty, LastAction: null);
+    public static RewindSummary Empty { get; } = new(0, 0, ImmutableDictionary<string, int>.Empty, LastAction: null);
 
-    internal HistorySummary ApplyStep<TState>(StepResult<TState> step, PlayerChoice? choice = null)
+    internal RewindSummary ApplyStep<TState>(StepResult<TState> step, PlayerChoice? choice = null)
     {
         var version = GameVersion + 1;
         var checkpoints = step.IsBarrier ? [] : new Dictionary<string, int>(Checkpoints);
@@ -29,10 +29,10 @@ internal sealed record HistorySummary(
         var action = step.IsBarrier ? null : LastAction;
         if (choice is { } playerChoice)
             action = new HistoryAction(version, version, playerChoice.Member, playerChoice.Action);
-        return new HistorySummary(version, step.IsBarrier ? version : BarrierVersion, checkpoints, action);
+        return new RewindSummary(version, step.IsBarrier ? version : BarrierVersion, checkpoints, action);
     }
 
-    public HistorySummary ApplyRewind(HistorySummary destination)
+    public RewindSummary ApplyRewind(RewindSummary destination)
     {
         var version = GameVersion + 1;
         var checkpoints = destination.Checkpoints.ToDictionary(
@@ -46,7 +46,7 @@ internal sealed record HistorySummary(
                     Version = version,
                 }
                 : destination.LastAction;
-        return new HistorySummary(
+        return new RewindSummary(
             version,
             destination.GameVersion > 0 && destination.BarrierVersion == destination.GameVersion
                 ? version

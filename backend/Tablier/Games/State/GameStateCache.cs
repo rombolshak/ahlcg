@@ -6,14 +6,19 @@ namespace Tablier.Games.State;
 internal sealed class GameStateCache<TState>(IConnectionMultiplexer redis) : IGameStateCache<TState>
 {
     private static readonly TimeSpan Expiration = TimeSpan.FromHours(1);
+    private static readonly string ProcessId = Guid.NewGuid().ToString();
+    private static readonly JsonSerializerOptions SerializerOptions = new()
+    {
+        RespectRequiredConstructorParameters = true,
+    };
 
-    public async Task<GameState<TState>?> Read(Guid gameId, CancellationToken ct = default)
+    public async Task<GameEnvelope<TState>?> Read(Guid gameId, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         var value = await redis.GetDatabase().StringGetAsync(GetKey(gameId));
         if (!value.HasValue)
             return null;
-        var state = JsonSerializer.Deserialize<GameState<TState>>((string)value!)
+        var state = JsonSerializer.Deserialize<GameEnvelope<TState>>((string)value!, SerializerOptions)
             ?? throw new JsonException("A cached game state cannot be null.");
         if (
             state.SyncId == Guid.Empty
@@ -21,17 +26,17 @@ internal sealed class GameStateCache<TState>(IConnectionMultiplexer redis) : IGa
             || state.Game is null
             || state.Engine is null
             || state.Engine.GameVersion < 0
-            || state.Engine.Slots is null
-            || state.Engine.History is null
-            || state.Engine.History.Checkpoints is null
-            || state.Engine.History.GameVersion != state.Engine.GameVersion
-            || state.Engine.Slots.Any(slot => slot is null || (slot.UserId is null && slot.IsOnline))
+            || state.Engine.Members is null
+            || state.Engine.Rewind is null
+            || state.Engine.Rewind.Checkpoints is null
+            || state.Engine.Rewind.GameVersion != state.Engine.GameVersion
+            || state.Engine.Members.Any(slot => slot is null || (slot.UserId is null && slot.IsOnline))
         )
             throw new JsonException("The cached game state is incomplete or inconsistent.");
         return state;
     }
 
-    public async Task Write(Guid gameId, GameState<TState> state, CancellationToken ct = default)
+    public async Task Write(Guid gameId, GameEnvelope<TState> state, CancellationToken ct = default)
     {
         ct.ThrowIfCancellationRequested();
         if (!await redis.GetDatabase().StringSetAsync(GetKey(gameId), JsonSerializer.Serialize(state), Expiration))
@@ -44,5 +49,5 @@ internal sealed class GameStateCache<TState>(IConnectionMultiplexer redis) : IGa
         await redis.GetDatabase().KeyDeleteAsync(GetKey(gameId));
     }
 
-    private static string GetKey(Guid gameId) => $"game-state:{gameId}";
+    internal static string GetKey(Guid gameId) => $"game-state:{ProcessId}:{gameId}";
 }
