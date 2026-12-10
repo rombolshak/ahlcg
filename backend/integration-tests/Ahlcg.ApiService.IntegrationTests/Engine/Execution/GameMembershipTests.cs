@@ -79,6 +79,59 @@ public class GameMembershipTests(AppFixture fixture)
     }
 
     [Fact]
+    public async Task Join_VerificationFails_RebuildsCommittedRosterOnNextRead()
+    {
+        await using var run = await StartGame();
+        var before = await run.GetSnapshot(run.Connection);
+        Assert.NotNull(before);
+        run.Failure.FailAfterCommit = true;
+        run.Failure.AfterCommit = () =>
+        {
+            run.Commands.RejectReads = true;
+            return Task.CompletedTask;
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.Engine.Join(run.Joiner, run.Code));
+        run.Commands.RejectReads = false;
+        var restored = await run.GetSnapshot(run.Connection);
+
+        Assert.NotNull(restored);
+        Assert.NotEqual(before.Envelope.SyncId, restored.Envelope.SyncId);
+        Assert.Contains(restored.Envelope.Engine.Members, slot => slot.UserId == run.Joiner);
+        Assert.Equal(1, restored.Envelope.Engine.GameVersion);
+        Assert.Null(restored.Envelope.Engine.InviteCode);
+    }
+
+    [Fact]
+    public async Task RemoveMember_VerificationFails_RebuildsCommittedRosterOnNextRead()
+    {
+        await using var run = await StartGame();
+        var game = await run.Db.Games.SingleAsync(g => g.Id == run.GameId);
+        game.IntendedPlayersCount = 3;
+        await run.Db.SaveChangesAsync();
+        Assert.IsType<JoinGameResult.Joined>((await run.Engine.Join(run.Joiner, run.Code)).Value);
+        var before = await run.GetSnapshot(run.Connection);
+        Assert.NotNull(before);
+        run.Failure.FailAfterCommit = true;
+        run.Failure.AfterCommit = () =>
+        {
+            run.Commands.RejectReads = true;
+            return Task.CompletedTask;
+        };
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.RemoveMember(run.Connection, run.Joiner));
+        run.Commands.RejectReads = false;
+        var restored = await run.GetSnapshot(run.Connection);
+
+        Assert.NotNull(restored);
+        Assert.NotEqual(before.Envelope.SyncId, restored.Envelope.SyncId);
+        Assert.DoesNotContain(restored.Envelope.Engine.Members, slot => slot.UserId == run.Joiner);
+        Assert.Equal(2, restored.Envelope.Engine.GameVersion);
+        Assert.NotNull(restored.Envelope.Engine.InviteCode);
+        Assert.Equal(before.Envelope.Engine.InviteCode, restored.Envelope.Engine.InviteCode);
+    }
+
+    [Fact]
     public async Task Join_VerifiedCommitAndCacheFailure_PublishesWithoutReconstruction()
     {
         await using var run = await StartGame();
@@ -545,6 +598,7 @@ public class GameMembershipTests(AppFixture fixture)
     private sealed class CommandRecorder : DbCommandInterceptor
     {
         public List<string> Commands { get; } = [];
+        public bool RejectReads { get; set; }
         public bool RejectReconstruction { get; set; }
         public bool VerificationSnapshotRead { get; private set; }
 
@@ -556,6 +610,8 @@ public class GameMembershipTests(AppFixture fixture)
         )
         {
             Commands.Add(command.CommandText);
+            if (RejectReads)
+                throw new InvalidOperationException("Injected verification failure.");
             if (RejectReconstruction && command.CommandText.Contains("\"GameSnapshots\"", StringComparison.Ordinal))
             {
                 if (VerificationSnapshotRead)

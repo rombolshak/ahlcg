@@ -10,6 +10,7 @@ internal sealed class GameStateCache<TState>(IConnectionMultiplexer redis) : IGa
     private static readonly JsonSerializerOptions SerializerOptions = new()
     {
         RespectRequiredConstructorParameters = true,
+        RespectNullableAnnotations = true,
     };
 
     public async Task<GameEnvelope<TState>?> Read(Guid gameId, CancellationToken ct = default)

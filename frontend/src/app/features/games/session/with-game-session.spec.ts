@@ -53,6 +53,9 @@ describe('withGameSession', () => {
     store = TestBed.inject(TestStore);
     store.connect('game');
   });
+  afterEach(() => {
+    store.disconnect();
+  });
   const sync = () => {
     events.next({ kind: 'sync', reason: 'connect' });
   };
@@ -91,6 +94,9 @@ describe('withGameSession', () => {
     emit(change(3, { enginePatch: [{ op: 'replace', path: '/gameVersion', value: 2 }] }));
     expect(store.viewModel()?.items).toEqual(['x']);
     expect(store.availableActions()).toEqual([]);
+    const confirmed = snapshot(3, ['x']);
+    confirmed.envelope.engine.gameVersion = 2;
+    getState.mockReturnValue(of(confirmed));
     answer.next(true);
     expect(store.availableActions()).toEqual(['add']);
   });
@@ -125,8 +131,9 @@ describe('withGameSession', () => {
     getState.mockReturnValueOnce(first).mockReturnValueOnce(second);
     sync();
     sync();
-    second.next(snapshot(2, ['new']));
     first.next(snapshot(1, ['old']));
+    expect(store.viewModel()).toBeNull();
+    second.next(snapshot(2, ['new']));
     expect(store.viewModel()?.items).toEqual(['new']);
   });
   it('should keep an accepted preview until the game commit arrives', () => {
@@ -137,6 +144,7 @@ describe('withGameSession', () => {
     answer.next(true);
     expect(store.viewModel()?.items).toEqual(['x']);
     expect(store.availableActions()).toEqual([]);
+    getState.mockReturnValue(of(snapshot(2, ['x'])));
     emit(change(2));
     expect(store.viewModel()?.items).toEqual(['x']);
     expect(store.availableActions()).toEqual(['add']);
@@ -151,6 +159,7 @@ describe('withGameSession', () => {
     expect(() => {
       store.choose('add');
     }).toThrow();
+    getState.mockReturnValue(of(snapshot(2, ['x'])));
     first.next(true);
     store.choose('add');
     first.next(false);
@@ -235,7 +244,7 @@ describe('withGameSession', () => {
       vi.useRealTimers();
     }
   });
-  it('should cancel the accepted action fallback when a game event arrives', () => {
+  it('should reconcile immediately when a game event arrives after acceptance', () => {
     vi.useFakeTimers();
     try {
       const answer = new Subject<boolean>();
@@ -243,9 +252,10 @@ describe('withGameSession', () => {
       sync();
       store.choose('add');
       answer.next(true);
+      getState.mockReturnValue(of(snapshot(2, ['x'])));
       emit(change(2));
       vi.advanceTimersByTime(5000);
-      expect(getState).toHaveBeenCalledOnce();
+      expect(getState).toHaveBeenCalledTimes(2);
       expect(store.availableActions()).toEqual(['add']);
     } finally {
       vi.useRealTimers();
@@ -295,5 +305,94 @@ describe('withGameSession', () => {
     getState.mockReturnValue(of(snapshot(2)));
     events.next({ kind: 'sync', reason: 'reconnect' });
     expect(store.availableActions()).toEqual(['add']);
+  });
+  it('should retry a quiet failed snapshot and recover without another event', () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      getState.mockReturnValueOnce(throwError(() => new Error('offline'))).mockReturnValueOnce(of(snapshot(1, ['recovered'])));
+      sync();
+      expect(store.availableActions()).toEqual([]);
+      vi.advanceTimersByTime(1000);
+      expect(getState).toHaveBeenCalledTimes(2);
+      expect(store.viewModel()?.items).toEqual(['recovered']);
+      expect(store.availableActions()).toEqual(['add']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('should retry an invalid snapshot and cancel a scheduled retry on suspension', () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      const invalid = snapshot(1);
+      invalid.envelope.game = { items: 4 };
+      getState.mockReturnValueOnce(of(invalid)).mockReturnValueOnce(of(snapshot(1, ['recovered'])));
+      sync();
+      vi.advanceTimersByTime(1000);
+      expect(store.viewModel()?.items).toEqual(['recovered']);
+      getState.mockReturnValue(throwError(() => new Error('offline')));
+      sync();
+      events.next({ kind: 'suspend' });
+      vi.advanceTimersByTime(5000);
+      expect(getState).toHaveBeenCalledTimes(3);
+      expect(store.availableActions()).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it.each(['response first', 'delta first'])('should reconcile an accepted action after another player update: %s', order => {
+    const answer = new Subject<boolean>();
+    const request = new Subject<MemberSnapshot | null>();
+    execute.mockReturnValue(answer);
+    sync();
+    store.choose('add');
+    getState.mockReturnValue(request);
+    if (order === 'response first') {
+      answer.next(true);
+      emit(change(2, { gamePatch: [{ op: 'add', path: '/items/-', value: 'other' }] }));
+    } else {
+      emit(change(2, { gamePatch: [{ op: 'add', path: '/items/-', value: 'other' }] }));
+      answer.next(true);
+    }
+    expect(store.viewModel()?.items).toEqual(['other']);
+    expect(store.availableActions()).toEqual([]);
+    expect(getState).toHaveBeenCalledTimes(2);
+    expect(getState).toHaveBeenLastCalledWith({ syncId, version: 2, gameVersion: 2 });
+    request.next(snapshot(3, ['other', 'x']));
+    expect(store.viewModel()?.items).toEqual(['other', 'x']);
+    expect(store.availableActions()).toEqual(['add']);
+    expect(execute).toHaveBeenCalledOnce();
+  });
+  it('should bound failed snapshot retries and let a fresh sync recover', () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      getState.mockReturnValue(throwError(() => new Error('offline')));
+      sync();
+      vi.advanceTimersByTime(10000);
+      expect(getState).toHaveBeenCalledTimes(3);
+      expect(store.availableActions()).toEqual([]);
+      getState.mockReturnValue(of(snapshot(1, ['recovered'])));
+      sync();
+      expect(store.viewModel()?.items).toEqual(['recovered']);
+      expect(store.availableActions()).toEqual(['add']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it('should cancel a delayed retry when a newer sync starts', () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(console, 'error').mockImplementation(() => undefined);
+      getState.mockReturnValueOnce(throwError(() => new Error('offline'))).mockReturnValueOnce(of(snapshot(1, ['new'])));
+      sync();
+      sync();
+      vi.advanceTimersByTime(5000);
+      expect(getState).toHaveBeenCalledTimes(2);
+      expect(store.viewModel()?.items).toEqual(['new']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

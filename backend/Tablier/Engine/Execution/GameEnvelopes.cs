@@ -112,7 +112,7 @@ internal sealed partial class GameEnvelopes<TConfiguration, TState, TView>(
         if (capacity is null)
             throw new InvalidOperationException("The game capacity is inconsistent with its members.");
         var effectiveCapacity = GetEffectiveCapacity(gameId, capacity.Value, members.Count);
-        var session = sessions.Find(gameId);
+        var session = sessions.SyncInviteCode(gameId, members.Count, effectiveCapacity);
         var slots = members
             .Select(member => new MemberSlot(member, session?.Connections.ContainsKey(member) ?? false))
             .Concat(Enumerable.Repeat(new MemberSlot(UserId: null, IsOnline: false), effectiveCapacity - members.Count))

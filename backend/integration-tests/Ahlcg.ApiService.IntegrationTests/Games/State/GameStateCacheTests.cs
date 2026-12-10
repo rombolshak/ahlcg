@@ -98,5 +98,33 @@ public class GameStateCacheTests(AppFixture fixture)
         await cache.Remove(gameId);
     }
 
+    [Fact]
+    public async Task Read_NullNonNullableRulesProperty_RejectsCachedValue()
+    {
+        await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
+        var cache = new GameStateCache<FixtureState>(redis);
+        var gameId = Guid.NewGuid();
+        var state = new GameEnvelope<FixtureState>(
+            Guid.CreateVersion7(),
+            0,
+            new EngineState(0, InviteCode: null, [], RewindSummary.Empty),
+            new FixtureConfigurator().InitializeGame(new FixtureConfiguration(), ["member"], seed: 1)
+        );
+        await cache.Write(gameId, state);
+        var valid = await cache.Read(gameId);
+        Assert.NotNull(valid);
+        Assert.Null(valid.Engine.InviteCode);
+        Assert.Null(valid.Game.Revealed);
+        var database = redis.GetDatabase();
+        var key = GameStateCache<FixtureState>.GetKey(gameId);
+        var json = (string)(await database.StringGetAsync(key))!;
+        var node = System.Text.Json.Nodes.JsonNode.Parse(json)!;
+        node["Game"]!["Secrets"] = null;
+        await database.StringSetAsync(key, node.ToJsonString());
+
+        await Assert.ThrowsAsync<JsonException>(() => cache.Read(gameId));
+        await cache.Remove(gameId);
+    }
+
     private sealed record TestState(int Value);
 }

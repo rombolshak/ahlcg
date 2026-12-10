@@ -120,7 +120,17 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         }
 
         var result = rules.Processor.Execute(stored.State, member, action);
-        var committed = await history.Append(gameId, stored, result, new PlayerChoice(member, action), ct);
+        StoredState<TState>? committed;
+        try
+        {
+            committed = await history.Append(gameId, stored, result, new PlayerChoice(member, action), ct);
+        }
+        catch (Exception error)
+        {
+            GameEnvelopes<TConfiguration, TState, TView>.Invalidate(gameId);
+            LogAppendOutcomeUnknown(logger, gameId, member, error);
+            throw;
+        }
         if (committed is null)
         {
             LogAppendConflict(logger, gameId, stored.Version);
@@ -253,6 +263,9 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
 
     [LoggerMessage(LogLevel.Debug, "Append after version {Version} of game {GameId} conflicted")]
     private static partial void LogAppendConflict(ILogger logger, Guid gameId, int version);
+
+    [LoggerMessage(LogLevel.Warning, "Append outcome is unknown for user {UserId} in game {GameId}")]
+    private static partial void LogAppendOutcomeUnknown(ILogger logger, Guid gameId, string userId, Exception error);
 
     [LoggerMessage(LogLevel.Information, "User {UserId} committed version {Version} of game {GameId}")]
     private static partial void LogStepCommitted(ILogger logger, Guid gameId, string userId, int version);

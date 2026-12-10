@@ -8,6 +8,8 @@ import { Observable, Subscription, throwError } from 'rxjs';
 import { engineState, EngineState, EnvelopeDelta, GameConnectionService, KnownState, MemberSnapshot } from './game-connection.service';
 
 const ACTION_SYNC_DELAY_MS = 2000;
+const SNAPSHOT_RETRY_DELAY_MS = 1000;
+const SNAPSHOT_RETRIES = 2;
 
 interface PendingAction {
   accepted: boolean;
@@ -59,6 +61,7 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
       let snapshotSubscription: Subscription | undefined;
       let executeSubscription: Subscription | undefined;
       let actionTimer: ReturnType<typeof setTimeout> | undefined;
+      let retryTimer: ReturnType<typeof setTimeout> | undefined;
       let syncing = false;
       let needsSync = false;
       let buffer: EnvelopeDelta[] = [];
@@ -101,20 +104,33 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
         });
         return true;
       };
-      const sync = (reason: 'connect' | 'reconnect' | 'reset' | 'gap' | 'invalid' | 'timeout', retryBuffered = 1): void => {
+      const sync = (
+        reason: 'connect' | 'reconnect' | 'reset' | 'gap' | 'invalid' | 'timeout' | 'action',
+        retryBuffered = 1,
+        retries = SNAPSHOT_RETRIES,
+      ): void => {
+        clearTimeout(retryTimer);
+        retryTimer = undefined;
         if (Bugsnag.isStarted()) Bugsnag.leaveBreadcrumb('Game synchronization requested', { reason });
         syncing = true;
         needsSync = true;
         snapshotSubscription?.unsubscribe();
         drop();
         patchState(store, { _syncing: true });
+        const retry = (): void => {
+          syncing = false;
+          if (retries > 0)
+            retryTimer = setTimeout(() => {
+              sync(reason, retryBuffered, retries - 1);
+            }, SNAPSHOT_RETRY_DELAY_MS);
+        };
         snapshotSubscription = connection.getState(store._known()).subscribe({
           next: snapshot => {
             try {
               const installed = install(snapshot);
               if (!installed) {
-                syncing = false;
                 buffer = [];
+                retry();
                 return;
               }
               patchState(store, { _syncing: false });
@@ -125,13 +141,13 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
               buffer = [];
               if (snapshot !== null) for (const change of pending) receive(change, retryBuffered);
             } catch (error) {
-              syncing = false;
               console.error('Could not install game state', error);
+              retry();
             }
           },
           error: (error: unknown) => {
-            syncing = false;
             console.error('Could not load game state', error);
+            retry();
           },
         });
       };
@@ -169,7 +185,6 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
             throw new Error('Invalid game version progression');
           }
           const pending = store._pendingAction();
-          if (gameChanged) cancelActionTimer();
           patchState(store, {
             _known: { syncId: change.syncId, version: change.version, gameVersion: nextEngine.gameVersion },
             _engine: nextEngine,
@@ -178,7 +193,7 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
             ...(pending === null || gameChanged ? { viewModel: nextView } : {}),
             ...(pending !== null && gameChanged ? { _pendingAction: { ...pending, gameObserved: true } } : {}),
           });
-          if (gameChanged && pending?.accepted) drop();
+          if (gameChanged && pending?.accepted) sync('action');
         } catch (error) {
           console.error('Could not apply game change', error);
           sync('invalid');
@@ -188,6 +203,7 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
         connect(gameId: string): void {
           eventsSubscription?.unsubscribe();
           snapshotSubscription?.unsubscribe();
+          clearTimeout(retryTimer);
           drop();
           retired.clear();
           buffer = [];
@@ -207,6 +223,7 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
             if (event.kind === 'sync') sync(event.reason);
             else if (event.kind === 'suspend') {
               snapshotSubscription?.unsubscribe();
+              clearTimeout(retryTimer);
               syncing = false;
               needsSync = true;
               drop();
@@ -218,6 +235,7 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
         disconnect(): void {
           eventsSubscription?.unsubscribe();
           snapshotSubscription?.unsubscribe();
+          clearTimeout(retryTimer);
           connection.disconnect();
           drop();
           patchState(store, { _syncing: true });
@@ -236,7 +254,8 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
           executeSubscription = connection.execute(actionId, known).subscribe({
             next: accepted => {
               const pending = store._pendingAction();
-              if (!accepted || pending?.gameObserved) drop();
+              if (!accepted) drop();
+              else if (pending?.gameObserved) sync('action');
               else if (pending) {
                 patchState(store, { _pendingAction: { ...pending, accepted: true } });
                 actionTimer = setTimeout(() => {
