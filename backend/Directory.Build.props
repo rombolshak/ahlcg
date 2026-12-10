@@ -11,6 +11,6 @@
 
     <ItemGroup>
         <PackageReference Include="CSharpier.MSBuild" Version="1.4.2" PrivateAssets="all" />
-        <PackageReference Include="Meziantou.Analyzer" Version="3.0.344" PrivateAssets="all" />
+        <PackageReference Include="Meziantou.Analyzer" Version="3.0.347" PrivateAssets="all" />
     </ItemGroup>
 </Project>
