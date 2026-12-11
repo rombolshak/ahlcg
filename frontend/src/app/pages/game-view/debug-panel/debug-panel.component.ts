@@ -54,20 +54,11 @@ export class DebugPanelComponent {
   validateState(data: GameState | null): ValidationError[] {
     const newState = gameState(data);
     if (newState instanceof ArkErrors) {
-      return newState
-        .entries()
-        .map(
-          e =>
-            ({
-              path: e[1].path
-                .entries()
-                .map(v => v[1].toString())
-                .toArray(),
-              message: e[1].message,
-              severity: ValidationSeverity.error,
-            }) satisfies ValidationError,
-        )
-        .toArray();
+      return newState.issues.map(error => ({
+        path: error.path.map(segment => segment.toString()),
+        message: error.message,
+        severity: ValidationSeverity.error,
+      }));
     }
 
     return [];
