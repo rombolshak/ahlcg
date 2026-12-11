@@ -18,12 +18,12 @@ function validateEntity(
   if (!id)
     return ctx.reject({
       path: path,
-      problem: `${entityType.toString()}Id is undefined.`,
+      message: `${entityType.toString()}Id is undefined.`,
     });
   if (!gameEntities[id])
     return ctx.reject({
       path: path,
-      problem: `${entityType.toString()} '${id}' does not exists in gameEntities.`,
+      message: `${entityType.toString()} '${id}' does not exists in gameEntities.`,
     });
   if (Array.isArray(entityType)) {
     if (!entityType.includes(gameEntities[id].cardType))
@@ -161,17 +161,17 @@ function validateConnections(
     if (!state.scenarioMap.places.some(p => p.location === connection.from))
       return ctx.reject({
         path: ['scenarioMap', 'connections', index.toString(), 'from'],
-        problem: `place ${connection.from} is not specified in map`,
+        message: `place ${connection.from} is not specified in map`,
       });
     if (!state.scenarioMap.places.some(p => p.location === connection.to))
       return ctx.reject({
         path: ['scenarioMap', 'connections', index.toString(), 'to'],
-        problem: `place ${connection.to} is not specified in map`,
+        message: `place ${connection.to} is not specified in map`,
       });
     if (connection.from === connection.to)
       return ctx.reject({
         path: ['scenarioMap', 'connections', index.toString()],
-        problem: `Illegal connection to the same location`,
+        message: `Illegal connection to the same location`,
       });
     return true;
   }, true);
