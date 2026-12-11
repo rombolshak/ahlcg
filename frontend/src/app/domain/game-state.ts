@@ -8,18 +8,7 @@ import { metaInfo } from './meta-info';
 
 type GameEntities = Record<EntityId, GameEntity>;
 
-function validateEntity(
-  id: EntityId | undefined,
-  gameEntities: GameEntities,
-  ctx: Traversal,
-  path: readonly string[],
-  entityType: CardType | CardType[],
-): boolean {
-  if (!id)
-    return ctx.reject({
-      path: path,
-      message: `${entityType.toString()}Id is undefined.`,
-    });
+function validateEntity(id: EntityId, gameEntities: GameEntities, ctx: Traversal, path: readonly string[], entityType: CardType | CardType[]): boolean {
   if (!gameEntities[id])
     return ctx.reject({
       path: path,
@@ -63,17 +52,6 @@ function validateCurrentInvestigator(
   return validateEntity(state.currentInvestigator, state.gameEntities, ctx, ['currentInvestigator'], 'investigator');
 }
 
-function validateSingleInvestigator(
-  state: {
-    investigators: InvestigatorId[];
-    gameEntities: GameEntities;
-  },
-  i: number,
-  ctx: Traversal,
-) {
-  return validateEntity(state.investigators[i], state.gameEntities, ctx, ['investigators', i.toString()], 'investigator');
-}
-
 function validateThreatArea(investigator: Investigator, state: { gameEntities: GameEntities }, ctx: Traversal) {
   return investigator.threatArea.reduce(
     (result, threat, index) =>
@@ -100,7 +78,7 @@ function validateAssets(investigator: Investigator, state: { gameEntities: GameE
 
 function validateInvestigators(state: { investigators: InvestigatorId[]; gameEntities: GameEntities }, ctx: Traversal) {
   return state.investigators.reduce((result, investigatorId, index) => {
-    if (!validateSingleInvestigator(state, index, ctx)) return false;
+    if (!validateEntity(investigatorId, state.gameEntities, ctx, ['investigators', index.toString()], 'investigator')) return false;
     const investigator = state.gameEntities[investigatorId] as Investigator;
     return result && validateThreatArea(investigator, state, ctx) && validateHand(investigator, state, ctx) && validateAssets(investigator, state, ctx);
   }, true);
