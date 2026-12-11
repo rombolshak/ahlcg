@@ -50,7 +50,7 @@
     "@angular/forms": "~22.3.2",
     "@angular/platform-browser": "~22.3.2",
     "@angular/router": "~22.3.2",
-    "@bugsnag/browser-performance": "^3.4.1",
+    "@bugsnag/browser-performance": "^4.0.1",
     "@bugsnag/js": "^9.1.0",
     "@bugsnag/plugin-angular": "^9.1.0",
     "@jsverse/transloco": "^8.4.0",
