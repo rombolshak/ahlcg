@@ -7,7 +7,10 @@ import { ArkErrors, type } from 'arktype';
 import { combineLatest, map, switchMap } from 'rxjs';
 
 const cardDescription = type({
-  fields: cardInfo.keyof().array(),
+  fields: cardInfo
+    .keyof()
+    .configure({ actual: data => (typeof data === 'string' ? JSON.stringify(data) : '') })
+    .array(),
   'traits?': 'string[]',
   abilities: 'number >= 0 = 0',
   objectives: 'number >= 0 = 0',
