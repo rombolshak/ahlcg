@@ -20,6 +20,16 @@ internal interface IGameHistory<TState>
     /// <summary>Returns null only when no history has been initialized.</summary>
     Task<StoredState<TState>?> LoadCurrent(Guid gameId, CancellationToken ct = default);
 
+    Task<int?> GetHead(Guid gameId, CancellationToken ct = default);
+
+    Task<bool> IsAppendCommitted(
+        Guid gameId,
+        StoredState<TState> previous,
+        StepResult<TState> result,
+        PlayerChoice? choice,
+        CancellationToken ct = default
+    );
+
     Task<StoredState<TState>> LoadAt(Guid gameId, int version, CancellationToken ct = default);
 
     Task<StoredState<TState>> Rewind(
@@ -29,7 +39,7 @@ internal interface IGameHistory<TState>
         CancellationToken ct = default
     );
 
-    Task<HistorySummary> GetHistorySummary(Guid gameId, int version, CancellationToken ct = default);
+    Task<RewindSummary> GetRewindSummary(Guid gameId, int version, CancellationToken ct = default);
 
     Task<IReadOnlySet<string>> GetActorsForRange(
         Guid gameId,

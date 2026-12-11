@@ -39,34 +39,32 @@ A missing or unparseable `gameId`, or a missing user id, still throws `HubExcept
 | Direction | Message | Payload |
 | --- | --- | --- |
 | Client → server | `Ping()` | returns a UTC timestamp |
-| Client → server | `GetState()` | returns `MemberState` — the version, the member's view and, per offered action, the patch it would apply to that view — or `null` |
-| Client → server | `GetMembers()` | returns members ordered by join time, with `userId`, nullable `userName`, `isAnonymous` and `isOnline`, or `null` when the connection is not admitted or its caller is absent from the persisted roster |
-| Client → server | `RemoveMember(userId)` | removes a member, including the caller; returns `null` on success or an already absent target, `NotAMember` when not admitted or absent from the persisted roster, or `LastMember` when removal would empty the game |
-| Client → server | `SetMemberCount(count)` | sets intended capacity; returns `null` on success, `NotAMember` when not admitted or absent from the persisted roster, or `BelowMemberCount` when below the current roster size |
-| Client → server | `Execute(action)` | returns the version the caller's step was committed at, once it and any steps the server advanced after it were sent, or `null` if it was not applied |
-| Server → client | `Exit` | an `ExitReason`, sent to a refused caller or every live tab of a removed member — stop the connection and do not reconnect |
-| Server → client | `MemberConnected` | to every member of the game: the user id |
-| Server → client | `MemberDisconnected` | to every member of the game: the user id |
-| Server → client | `InviteCodeChanged` | to every member of the game: the session's invite code, or `null` while no seat is open. Sent after every sync or rotation of the code, connecting included, so a client gets the current code right after it connects. Unversioned: the code is session data, never part of the state |
-| Server → client | `StateChanged` | to each member separately: a `StateChange` — the version, the member's `ViewPatch` and their new action patches, either possibly empty; one per committed version. A member who joins in that version does not get it: their first view comes from `GetState` |
+| Client → server | `GetState(knownState?)` | returns `MemberSnapshot(Envelope, Actions)` or `null` for an unadmitted connection or caller absent from the rules state |
+| Client → server | `GetMembers()` | returns identities ordered by join time with `userId`, nullable `userName` and `isAnonymous`, or `null` when admission or persisted membership fails |
+| Client → server | `RemoveMember(userId, knownState)` | returns `null` on success or an absent target, `NotAMember` for failed admission/membership, or `LastMember` when removal would empty the game |
+| Client → server | `SetMemberCount(count, knownState)` | returns `null` on success, `NotAMember` for failed admission/membership, `BelowMemberCount` below the roster size, or `OutsideAllowedRange` outside module capacity limits |
+| Client → server | `Execute(action, knownState)` | returns `true` for acceptance or `false` for definite refusal. Infrastructure faults fail the invocation |
+| Server → client | `Exit` | an `ExitReason` sent to a refused caller or every live tab of a removed member. Stop the connection |
+| Server → client | `EnvelopeChanged` | per-member `EnvelopeDelta(SyncId, Version, EnginePatch, GamePatch, Actions)` |
+| Server → client | `ResetRequired` | requests a full `GetState` synchronization |
 
 **Self-removal can close the caller before the invocation completes.** The removal is durable before `Exit` is attempted. `GameConnectionService` stops on that message, so its `removeMember` observable may error because the connection closed despite a committed removal. An invocation error therefore does not establish that removal failed. Removing another member keeps the caller connected and uses the result described above.
 
-**`GetState` is the pull that resumes a game.** A client calls it after connecting and again whenever it sees a version skip in `StateChanged`; no game state is pushed on connect. It reads persisted history without reconciling SQL membership, and returns `null` for a connection that is not admitted or a caller who is not in the state. Missing required history fails the invocation. Patches are RFC 6902 against the member's own view, and views are serialised with the hub's payload options, so enums are strings.
+**`GetState` returns a complete member snapshot.** Its envelope has `SyncId`, `Version`, `Engine` and `Game`. `Game` is the recipient view. `Engine` exposes `GameVersion`, `InviteCode`, ordered nullable-ID/presence `Members` and `RewindTargets`. Names come from `GetMembers`, and caller identity comes from auth. The accompanying `Actions` map contains preview patches rooted at inner `Game`. Hub JSON uses camelCase fields and string enums. Missing required history fails cold reconstruction.
 
-**`Execute` is validated by action id, not by version.** An action is accepted when it is among the caller's currently offered ones; another member's step advancing the version does not reject it. A refused append is retried from a fresh load, up to three times, then `null`. Steps no member can take are advanced by the server and each emits its own `StateChanged`.
+**Commands carry confirmed `KnownState`.** It contains `SyncId`, envelope `Version` and durable `GameVersion`. Revisions compare within a generation and durable versions compare across generations. UUIDv7 identifies a generation. A healthy cache hit returns the stored envelope directly with zero SQL. Newer client evidence, cache loss, read failure or explicit invalidation triggers authoritative reconstruction with a new generation.
 
-After the admission check, action validation uses persisted state without a fresh membership query. Reloading state repairs version gaps but does not reliably resume interrupted automatic steps. Publication can fail after a committed mutation. See [the engine's failure boundaries](backend.md#the-step-loop).
+**Deltas patch the two inner parts separately.** `EnginePatch` and `GamePatch` are non-null RFC 6902 arrays relative to inner `Engine` and `Game`, with `[]` for no change. `Actions: null` retains offers and `{}` clears them. Every game commit refreshes offers. Engine-only updates advance the envelope revision while retaining `GameVersion`. Membership, capacity, invite and presence changes use this same stream.
 
-**Engine operations hold a private per-game gate through publication.** This orders their steps within one API service provider. Clients still use event versions to detect gaps and call `GetState`.
+**Engine operations hold a private per-game gate through publication.** An action must be currently offered. A refused append invalidates the cache and requests a reset without replaying the command. Automatic steps publish through the same envelope pipeline. Reloading repairs synchronization gaps but does not resume an interrupted automatic loop. See [failure boundaries](backend.md#the-step-loop).
 
 **A hub method that answers the caller returns its answer; it does not push one.** `Ping()` is `Task<DateTime>`, so the client gets it as the result of `invoke('Ping')`. Pushing the answer through `IGameClient` instead would look equivalent and is not: a push carries no correlation id, so a client with two calls in flight cannot tell which reply belongs to which, and every caller has to register and tear down a handler. Keep request/response on the return value and reserve `IGameClient` for messages the server sends unprompted.
 
 **`ExitReason` and `MemberCommandRefusal` cross the wire as strings** (`"NotAMember"`), not numbers. That is not SignalR's default — `AddSignalR()` in `AddTablier()` registers a `JsonStringEnumConverter` on the hub's payload serializer to get it. Drop that converter and every enum silently becomes an integer, which no client reading `"NotAMember"` will match.
 
-One group per game, named by the game id. Both presence broadcasts go to the whole group, so a member receives their own `MemberConnected` too. A second group per member, `{gameId}:{userId}`, carries `StateChanged`, since each member's diff is different.
+The game group, named by game ID, carries reset requests. Per-member groups named `{gameId}:{userId}` carry private envelope deltas and removal `Exit`. New members receive `ResetRequired` to pull their first full snapshot.
 
-**The broadcasts are per member, not per connection.** A member with two tabs open produces one `MemberConnected` when the first arrives and one `MemberDisconnected` when the last goes — closing one tab does not announce them offline while they are still present in the other.
+**Presence reflects the first and last tab.** The first connection and last disconnection change the member slot. Additional tabs leave envelope presence unchanged.
 
 **Disconnecting an admitted connection writes that member's `GameMember.LastPlayedAt`**, and nothing else in the backend writes it after creation. That is what makes it the last moment you were at the table rather than the moment you opened the app, and it is what orders the active games in `GET /games/recent` and picks the one `GET /games/latest` returns. Completed games are ordered by `Game.CompletedAt` instead.
 
@@ -74,7 +72,7 @@ One group per game, named by the game id. Both presence broadcasts go to the who
 
 The frontend client is `GameConnectionService` (`features/games/session/game-connection.service.ts`). It connects through **`/api/game?gameId=…`**, not `/game`: the hub path collides with the SPA's own `/game/:id` route, and the dev proxy already rewrites `^/api` → `` . That entry carries `ws: true`, without which the websocket upgrade is not proxied and SignalR quietly falls back to long polling.
 
-It carries game state without knowing its shape: `memberStateEvents` emits `reset` (the `GetState` answer, possibly `null`, after the start and after every automatic reconnect) and `change` (a `StateChanged`). A `StateChanged` is held while a `GetState` is in flight, dropped when its version is at or below the last known, emitted when it is the next one, and otherwise triggers another `GetState`. The view stays `unknown` and the patches are RFC 6902 operations; the consumer interprets them.
+`GameConnectionService` validates wire payloads and emits synchronization, suspension and delta events through `memberStateEvents`. `withGameSession` owns snapshot requests, buffering, ordering, validation and optimistic reconciliation. See [Routed game session](../frontend/state-store.md#routed-game-session).
 
 ## Development endpoints
 

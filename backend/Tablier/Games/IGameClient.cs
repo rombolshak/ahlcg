@@ -1,4 +1,4 @@
-using Json.Patch;
+using Tablier.Engine.Execution.Contracts;
 
 namespace Tablier.Games;
 
@@ -7,19 +7,13 @@ public enum ExitReason
 {
     NotAMember,
 }
-
-public sealed record StateChange(int Version, JsonPatch ViewPatch, IReadOnlyDictionary<string, JsonPatch> Actions);
 #pragma warning restore MA0048
 
 public interface IGameClient
 {
-    Task MemberConnected(string userId);
+    Task EnvelopeChanged(EnvelopeDelta delta);
 
-    Task MemberDisconnected(string userId);
-
-    Task StateChanged(StateChange change);
-
-    Task InviteCodeChanged(string? code);
+    Task ResetRequired();
 
     // The method name is the SignalR wire name the frontend listens on.
 #pragma warning disable CA1716

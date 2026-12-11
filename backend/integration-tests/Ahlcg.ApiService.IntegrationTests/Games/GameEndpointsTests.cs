@@ -98,8 +98,13 @@ public class GameEndpointsTests(AppFixture fixture)
         var original = await ReadGameAsync(first);
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={original.Id}");
         await connection.StartAsync();
-        var committed = await connection.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc");
-        Assert.NotNull(committed);
+        var snapshot = await HubTestSupport.GetSnapshot(connection);
+        var committed = await connection.InvokeAsync<bool>(
+            nameof(GameHub.Execute),
+            "shared:inc",
+            HubTestSupport.GetKnownState(snapshot)
+        );
+        Assert.True(committed);
         await using var db = fixture.CreateDbContext();
         var stepsBefore = await db.GameSteps.CountAsync(s => s.GameId == original.Id);
         var snapshotsBefore = await db.GameSnapshots.CountAsync(s => s.GameId == original.Id);
@@ -209,16 +214,19 @@ public class GameEndpointsTests(AppFixture fixture)
         using var owner = fixture.CreateClient(cookies);
         await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await HubTestSupport.CreateGame(owner);
-        var invite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}");
-        connection.On<string?>(nameof(IGameClient.InviteCodeChanged), code =>
-        {
-            if (code is not null)
-                invite.TrySetResult(code);
-        });
         await connection.StartAsync();
-        Assert.Null(await connection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 2));
-        var code = await HubTestSupport.AwaitWithTimeout(invite.Task);
+        var snapshot = await HubTestSupport.GetSnapshot(connection);
+        Assert.Null(
+            await connection.InvokeAsync<string?>(
+                nameof(GameHub.SetMemberCount),
+                2,
+                HubTestSupport.GetKnownState(snapshot)
+            )
+        );
+        snapshot = await HubTestSupport.GetSnapshot(connection);
+        var code = snapshot.GetProperty("envelope").GetProperty("engine").GetProperty("inviteCode").GetString();
+        Assert.NotNull(code);
         await using var db = fixture.CreateDbContext();
         await db
             .Games.Where(g => g.Id == gameId)

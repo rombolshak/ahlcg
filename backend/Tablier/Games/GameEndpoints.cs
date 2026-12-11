@@ -8,7 +8,7 @@ using Microsoft.EntityFrameworkCore;
 using Tablier.Auth;
 using Tablier.Data;
 using Tablier.Engine;
-using Tablier.Engine.Execution;
+using Tablier.Engine.Execution.Contracts;
 
 namespace Tablier.Games;
 
@@ -75,7 +75,8 @@ public static class GameEndpoints
                     + "returns 409 with code GameFull. A join that fills the last seat clears the session's "
                     + "invite code in the same request — no reconnect or disconnect needed to notice. Throttled per "
                     + "account; exceeding it returns 429. A join that adds a membership also commits a step adding the member to "
-                    + "the game's state, and connected members receive a StateChanged for it. Never reads or writes "
+                    + "the game's state; connected members receive an EnvelopeChanged containing the roster, game and "
+                    + "invite changes together. Never reads or writes "
                     + "Configuration."
             )
             .Produces(StatusCodes.Status401Unauthorized)

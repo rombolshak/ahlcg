@@ -1,7 +1,9 @@
 using System.Numerics;
+using System.Text.Json.Serialization;
 
 namespace Tablier.Contract;
 
+[method: JsonConstructor]
 public readonly record struct GameRandom(ulong S0, ulong S1, ulong S2, ulong S3)
 {
     public static GameRandom FromSeed(ulong seed) =>

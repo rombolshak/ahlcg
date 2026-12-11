@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Tablier.Engine.Execution;
 using Tablier.Engine.Execution.Contracts;
 
 namespace Tablier.Engine;
@@ -21,13 +20,25 @@ internal interface IGameEngine
 
     Task<IReadOnlyList<MemberDto>?> GetMembers(GameConnection connection, CancellationToken ct = default);
 
-    Task<MemberCommandRefusal?> RemoveMember(GameConnection connection, string member, CancellationToken ct = default);
+    Task<MemberSnapshot?> GetSnapshot(
+        GameConnection connection,
+        KnownState? knownState,
+        CancellationToken ct = default
+    );
 
-    Task<MemberCommandRefusal?> SetMemberCount(GameConnection connection, int count, CancellationToken ct = default);
+    Task<bool> Execute(GameConnection connection, string action, KnownState knownState, CancellationToken ct = default);
 
-    /// <summary>Returns null when the member has no view in the game state.</summary>
-    Task<MemberState?> GetMemberState(GameConnection connection, CancellationToken ct = default);
+    Task<MemberCommandRefusal?> RemoveMember(
+        GameConnection connection,
+        string member,
+        KnownState knownState,
+        CancellationToken ct = default
+    );
 
-    /// <summary>Returns null when the action was not committed and its optimistic result must be discarded.</summary>
-    Task<int?> Execute(GameConnection connection, string action, CancellationToken ct = default);
+    Task<MemberCommandRefusal?> SetMemberCount(
+        GameConnection connection,
+        int count,
+        KnownState knownState,
+        CancellationToken ct = default
+    );
 }

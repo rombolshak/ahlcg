@@ -52,8 +52,8 @@ internal sealed class HistoryTestCase<TState>(
 
     public Task<StoredState<TState>?> LoadCurrent(CancellationToken ct = default) => History.LoadCurrent(GameId, ct);
 
-    public async Task<HistorySummary> GetSummary(CancellationToken ct = default) =>
-        Assert.IsType<HistorySummary>(await History.GetHistorySummary(GameId, Head.Version, ct));
+    public async Task<RewindSummary> GetSummary(CancellationToken ct = default) =>
+        Assert.IsType<RewindSummary>(await History.GetRewindSummary(GameId, Head.Version, ct));
 
     public Task<List<int>> GetStepVersions(CancellationToken ct = default) =>
         reader

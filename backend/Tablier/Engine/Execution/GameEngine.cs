@@ -1,7 +1,4 @@
-using System.Security.Cryptography;
 using System.Text.Json;
-using System.Text.Json.Nodes;
-using Json.Patch;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.Options;
 using Tablier.Contract;
@@ -10,257 +7,85 @@ using Tablier.Engine.Execution.Contracts;
 using Tablier.Engine.History;
 using Tablier.Games;
 using Tablier.Games.Sessions;
+using Tablier.Games.State;
 
 namespace Tablier.Engine.Execution;
 
-#pragma warning disable S2436
-internal sealed partial class GameEngine<TConfiguration, TState, TView>(
-    GameRules<TConfiguration, TState, TView> rules,
-    IGameHistory<TState> history,
-    GameMutationGate mutationGate,
-    ApplicationDbContext db,
-    IHubContext<GameHub, IGameClient> hub,
-    IOptions<JsonHubProtocolOptions> hubOptions,
-    GameSessions sessions,
-    TimeProvider timeProvider,
-    ILogger<GameEngine<TConfiguration, TState, TView>> logger
-) : IGameEngine
-#pragma warning restore S2436
+internal sealed class GameEngine<TConfiguration, TState, TView> : IGameEngine
     where TState : ISchemaVersioned
 {
-    private const int MaxAttempts = 3;
+    private readonly GameGameplay<TConfiguration, TState, TView> _gameplay;
+    private readonly GameMembership<TConfiguration, TState, TView> _membership;
 
-    private readonly JsonSerializerOptions _wireOptions = hubOptions.Value.PayloadSerializerOptions;
-
-    public Task<MemberState?> GetMemberState(GameConnection connection, CancellationToken ct = default) =>
-        RunIfAdmitted(
-            connection,
-            () => GetMemberStateCore(connection.GameId, connection.UserId, ct),
-            refusal: null,
-            ct
+    public GameEngine(
+        GameRules<TConfiguration, TState, TView> rules,
+        IGameHistory<TState> history,
+        IGameStateCache<TState> cache,
+        GameMutationGate mutationGate,
+        ApplicationDbContext db,
+        IHubContext<GameHub, IGameClient> hub,
+        IOptions<JsonHubProtocolOptions> hubOptions,
+        GameSessions sessions,
+        TimeProvider timeProvider,
+        ILogger<GameEngine<TConfiguration, TState, TView>> logger
+    )
+    {
+        var envelopes = new GameEnvelopes<TConfiguration, TState, TView>(
+            rules,
+            history,
+            cache,
+            db,
+            hub,
+            hubOptions,
+            sessions,
+            logger
         );
+        _gameplay = new(rules, history, mutationGate, hub, sessions, envelopes, logger);
+        _membership = new(rules, history, mutationGate, db, hub, sessions, timeProvider, _gameplay, envelopes, logger);
+    }
 
-    public Task<int?> Execute(GameConnection connection, string action, CancellationToken ct = default) =>
-        RunIfAdmitted(
-            connection,
-            () => ExecuteCore(connection.GameId, connection.UserId, action, ct),
-            refusal: null,
-            ct
-        );
-
-    private Task<T> RunIfAdmitted<T>(
-        GameConnection connection,
-        Func<Task<T>> operation,
-        T refusal,
+    public Task<CreateGameResult> Create(
+        string owner,
+        string idempotencyKey,
+        JsonElement configuration,
         CancellationToken ct = default
-    ) =>
-        mutationGate.Run(
-            connection.GameId,
-            async () =>
-            {
-                if (sessions.IsAdmitted(connection))
-                    return await operation();
-                LogCommandRefusedNotAdmitted(logger, connection.GameId, connection.UserId);
-                return refusal;
-            },
-            ct
-        );
+    ) => _membership.Create(owner, idempotencyKey, configuration, ct);
 
-    private async Task Begin(Guid gameId, JsonElement configuration, string owner, CancellationToken ct = default)
-    {
-        var read = TryRead(configuration);
-        if (read is null)
-        {
-            LogBeginRefusedUnreadableConfiguration(logger, gameId);
-            throw new ArgumentException("Configuration is not readable.", nameof(configuration));
-        }
+    public Task<JoinGameResult> Join(string member, string code, CancellationToken ct = default) =>
+        _membership.Join(member, code, ct);
 
-        var seed = BitConverter.ToUInt64(RandomNumberGenerator.GetBytes(sizeof(ulong)));
-        var initial = rules.Configurator.InitializeGame(read, [owner], seed);
+    public Task<bool> Connect(GameConnection connection, Action abort, CancellationToken ct = default) =>
+        _membership.Connect(connection, abort, ct);
 
-        await history.Begin(gameId, initial, ct);
-    }
+    public Task Disconnect(GameConnection connection) => _membership.Disconnect(connection);
 
-    private async Task<MemberState?> GetMemberStateCore(Guid gameId, string member, CancellationToken ct = default)
-    {
-        var stored = await LoadRequiredHistory(gameId, ct);
+    public Task<IReadOnlyList<MemberDto>?> GetMembers(GameConnection connection, CancellationToken ct = default) =>
+        _membership.GetMembers(connection, ct);
 
-        var state = stored.State;
-        if (!rules.Processor.GetMembers(state).Contains(member))
-        {
-            LogStateRefusedNotAMember(logger, gameId, member);
-            return null;
-        }
+    public Task<MemberCommandRefusal?> RemoveMember(
+        GameConnection connection,
+        string member,
+        KnownState knownState,
+        CancellationToken ct = default
+    ) => _membership.RemoveMember(connection, member, knownState, ct);
 
-        var view = ProjectView(state, member);
-        var actions = ComputeActionPatches(state, member, view);
+    public Task<MemberCommandRefusal?> SetMemberCount(
+        GameConnection connection,
+        int count,
+        KnownState knownState,
+        CancellationToken ct = default
+    ) => _membership.SetMemberCount(connection, count, knownState, ct);
 
-        LogStateServed(logger, gameId, member, stored.Version, actions.Count);
-        return new MemberState(stored.Version, view, actions);
-    }
+    public Task<MemberSnapshot?> GetSnapshot(
+        GameConnection connection,
+        KnownState? knownState,
+        CancellationToken ct = default
+    ) => _gameplay.GetSnapshot(connection, knownState, ct);
 
-    private async Task<int?> ExecuteCore(Guid gameId, string member, string action, CancellationToken ct = default)
-    {
-        for (var attempt = 1; attempt <= MaxAttempts; attempt++)
-        {
-            var stored = await LoadRequiredHistory(gameId, ct);
-
-            if (!IsOffered(stored.State, member, action))
-            {
-                LogActionRejectedNotOffered(logger, gameId, member, action);
-                return null;
-            }
-
-            var result = rules.Processor.Execute(stored.State, member, action);
-            var committed = await history.Append(gameId, stored, result, new PlayerChoice(member, action), ct);
-            if (committed is null)
-            {
-                LogAppendConflict(logger, gameId, stored.Version, attempt);
-                continue;
-            }
-
-            LogStepCommitted(logger, gameId, member, committed.Version);
-            await SendStateChanged(gameId, stored, committed);
-            await AdvanceNonPlayerSteps(gameId, committed, ct);
-            return committed.Version;
-        }
-
-        LogActionAbandoned(logger, gameId, member, MaxAttempts);
-        return null;
-    }
-
-    private async Task<StoredState<TState>> LoadRequiredHistory(Guid gameId, CancellationToken ct = default)
-    {
-        var stored = await history.LoadCurrent(gameId, ct);
-        if (stored is null)
-        {
-            LogStateRefusedNoHistory(logger, gameId);
-            throw new InvalidOperationException("The game engine requires initialized history.");
-        }
-
-        return stored;
-    }
-
-    private bool IsOffered(TState state, string member, string action) =>
-        rules.Processor.GetMembersActions(state).TryGetValue(member, out var offered) && offered.Contains(action);
-
-    private bool HoldsActions(TState state) =>
-        rules.Processor.GetMembersActions(state).Values.Any(actions => actions.Count > 0);
-
-    private async Task AdvanceNonPlayerSteps(Guid gameId, StoredState<TState> committed, CancellationToken ct = default)
-    {
-        var current = committed;
-        while (!HoldsActions(current.State))
-        {
-            var next = await history.Append(gameId, current, rules.Processor.Advance(current.State), choice: null, ct);
-            if (next is null)
-            {
-                LogAdvanceConflict(logger, gameId, current.Version);
-                return;
-            }
-
-            LogAdvanced(logger, gameId, next.Version);
-            await SendStateChanged(gameId, current, next);
-            current = next;
-        }
-    }
-
-    private async Task SendStateChanged(Guid gameId, StoredState<TState> previous, StoredState<TState> next)
-    {
-        var previousMembers = rules.Processor.GetMembers(previous.State);
-        foreach (var member in rules.Processor.GetMembers(next.State))
-        {
-            if (!previousMembers.Contains(member))
-            {
-                LogChangeSkippedForJoiner(logger, gameId, member, next.Version);
-                continue;
-            }
-
-            var before = ProjectView(previous.State, member);
-            var after = ProjectView(next.State, member);
-            var change = new StateChange(
-                next.Version,
-                before.CreatePatch(after),
-                ComputeActionPatches(next.State, member, after)
-            );
-            await hub.Clients.Group(GameHub.GetMemberGroupName(gameId, member)).StateChanged(change);
-        }
-    }
-
-    private Dictionary<string, JsonPatch> ComputeActionPatches(TState state, string member, JsonNode view)
-    {
-        var offered = rules.Processor.GetMembersActions(state).GetValueOrDefault(member) ?? new HashSet<string>();
-        return offered.ToDictionary(
-            action => action,
-            action => view.CreatePatch(ProjectView(rules.Processor.Execute(state, member, action).State, member)),
-            StringComparer.Ordinal
-        );
-    }
-
-    private JsonNode ProjectView(TState state, string member) =>
-        JsonSerializer.SerializeToNode(rules.Projector.GetMemberView(state, member), _wireOptions)
-        ?? throw new InvalidOperationException("A view cannot be null.");
-
-    private static TConfiguration? TryRead(JsonElement configuration)
-    {
-        try
-        {
-            return configuration.Deserialize<TConfiguration>();
-        }
-        catch (JsonException)
-        {
-            return default;
-        }
-    }
-
-    [LoggerMessage(LogLevel.Information, "Configuration refused: it is not readable")]
-    private static partial void LogConfigurationRefusedUnreadable(ILogger logger);
-
-    [LoggerMessage(LogLevel.Information, "Begin refused for game {GameId}: configuration is not readable")]
-    private static partial void LogBeginRefusedUnreadableConfiguration(ILogger logger, Guid gameId);
-
-    [LoggerMessage(LogLevel.Warning, "Game {GameId} has no history")]
-    private static partial void LogStateRefusedNoHistory(ILogger logger, Guid gameId);
-
-    [LoggerMessage(LogLevel.Information, "State of game {GameId} was not served to user {UserId}: they are not in it")]
-    private static partial void LogStateRefusedNotAMember(ILogger logger, Guid gameId, string userId);
-
-    [LoggerMessage(
-        LogLevel.Debug,
-        "Version {Version} of game {GameId} was served to user {UserId} with {ActionCount} actions"
-    )]
-    private static partial void LogStateServed(
-        ILogger logger,
-        Guid gameId,
-        string userId,
-        int version,
-        int actionCount
-    );
-
-    [LoggerMessage(LogLevel.Information, "User {UserId} action {Action} was rejected in game {GameId}: not offered")]
-    private static partial void LogActionRejectedNotOffered(ILogger logger, Guid gameId, string userId, string action);
-
-    [LoggerMessage(
-        LogLevel.Debug,
-        "Append after version {Version} of game {GameId} conflicted on attempt {Attempt}; retrying"
-    )]
-    private static partial void LogAppendConflict(ILogger logger, Guid gameId, int version, int attempt);
-
-    [LoggerMessage(LogLevel.Warning, "User {UserId} action in game {GameId} was abandoned after {Attempts} attempts")]
-    private static partial void LogActionAbandoned(ILogger logger, Guid gameId, string userId, int attempts);
-
-    [LoggerMessage(LogLevel.Information, "User {UserId} committed version {Version} of game {GameId}")]
-    private static partial void LogStepCommitted(ILogger logger, Guid gameId, string userId, int version);
-
-    [LoggerMessage(LogLevel.Information, "Game {GameId} advanced to version {Version}")]
-    private static partial void LogAdvanced(ILogger logger, Guid gameId, int version);
-
-    [LoggerMessage(
-        LogLevel.Debug,
-        "Version {Version} of game {GameId} was not pushed to user {UserId}: they just joined"
-    )]
-    private static partial void LogChangeSkippedForJoiner(ILogger logger, Guid gameId, string userId, int version);
-
-    [LoggerMessage(LogLevel.Debug, "Game {GameId} advance after version {Version} was refused; another writer won")]
-    private static partial void LogAdvanceConflict(ILogger logger, Guid gameId, int version);
+    public Task<bool> Execute(
+        GameConnection connection,
+        string action,
+        KnownState knownState,
+        CancellationToken ct = default
+    ) => _gameplay.Execute(connection, action, knownState, ct);
 }

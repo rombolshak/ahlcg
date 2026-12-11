@@ -128,7 +128,7 @@ public class LiveHistoryTests(AppFixture fixture)
     }
 
     [Fact]
-    public async Task GetHistorySummary_LivePredecessorsBeforeLatestSnapshot_RemainAvailableForFactsAndRewind()
+    public async Task GetRewindSummary_LivePredecessorsBeforeLatestSnapshot_RemainAvailableForFactsAndRewind()
     {
         var run = await HistoryTestSetup.Begin(fixture, CreateState);
         await run.Append(1, actor: "early", checkpoints: ["early", "repeated"]);
@@ -152,7 +152,7 @@ public class LiveHistoryTests(AppFixture fixture)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task GetHistorySummary_SnapshotBeforeBarrier_RequiresPhysicalCoverageBelowBarrier(bool removePatch)
+    public async Task GetRewindSummary_SnapshotBeforeBarrier_RequiresPhysicalCoverageBelowBarrier(bool removePatch)
     {
         var run = await HistoryTestSetup.Begin(fixture, CreateState);
         await run.Append(1);
@@ -165,7 +165,7 @@ public class LiveHistoryTests(AppFixture fixture)
 
         if (removePatch)
         {
-            await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetHistorySummary(run.GameId, 3));
+            await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetRewindSummary(run.GameId, 3));
             await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetActorsForRange(run.GameId, 0, 3));
             await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.Rewind(run.GameId, 3, 2));
         }
@@ -181,7 +181,7 @@ public class LiveHistoryTests(AppFixture fixture)
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
-    public async Task GetHistorySummary_MissingPhysicalPatchOrLivePredecessor_IsRefused(bool exactSnapshot)
+    public async Task GetRewindSummary_MissingPhysicalPatchOrLivePredecessor_IsRefused(bool exactSnapshot)
     {
         var run = await HistoryTestSetup.Begin(fixture, CreateState);
         await run.Append(1);
@@ -189,7 +189,7 @@ public class LiveHistoryTests(AppFixture fixture)
         await using var db = fixture.CreateDbContext();
         await db.GameSteps.Where(s => s.GameId == run.GameId && s.Version == 1).ExecuteDeleteAsync();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetHistorySummary(run.GameId, 2));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetRewindSummary(run.GameId, 2));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetActorsForRange(run.GameId, 0, 2));
         await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.Rewind(run.GameId, 2, 1));
@@ -202,7 +202,7 @@ public class LiveHistoryTests(AppFixture fixture)
     }
 
     [Fact]
-    public async Task GetHistorySummary_VersionZeroSnapshot_ReturnsEmptySummaryAndActorRange()
+    public async Task GetRewindSummary_VersionZeroSnapshot_ReturnsEmptySummaryAndActorRange()
     {
         var run = await HistoryTestSetup.Begin(fixture, CreateState);
 
@@ -215,14 +215,14 @@ public class LiveHistoryTests(AppFixture fixture)
         var actors = await run.History.GetActorsForRange(run.GameId, 0, 0);
         Assert.NotNull(actors);
         Assert.Empty(actors);
-        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => run.History.GetHistorySummary(run.GameId, 1));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetHistorySummary(Guid.NewGuid(), 0));
+        await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() => run.History.GetRewindSummary(run.GameId, 1));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetRewindSummary(Guid.NewGuid(), 0));
     }
 
     [Theory]
     [InlineData(0)]
     [InlineData(2)]
-    public async Task GetHistorySummary_ReachableVersionZeroStep_IsRefused(int version)
+    public async Task GetRewindSummary_ReachableVersionZeroStep_IsRefused(int version)
     {
         var run = await HistoryTestSetup.Begin(fixture, CreateState);
         if (version > 0)
@@ -241,7 +241,7 @@ public class LiveHistoryTests(AppFixture fixture)
         );
         await db.SaveChangesAsync();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetHistorySummary(run.GameId, version));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetRewindSummary(run.GameId, version));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             run.History.GetActorsForRange(run.GameId, 0, version)
@@ -263,7 +263,7 @@ public class LiveHistoryTests(AppFixture fixture)
         Assert.Empty(actors);
         await using var db = fixture.CreateDbContext();
         await db.GameSnapshots.Where(s => s.GameId == run.GameId).ExecuteDeleteAsync();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetHistorySummary(run.GameId, 1));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetRewindSummary(run.GameId, 1));
         await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetActorsForRange(run.GameId, 0, 1));
     }
 
@@ -271,7 +271,7 @@ public class LiveHistoryTests(AppFixture fixture)
     [InlineData(0)]
     [InlineData(1)]
     [InlineData(4)]
-    public async Task GetHistorySummary_InvalidLiveLink_IsRefusedEvenWithExactPhysicalSnapshot(int restoredVersion)
+    public async Task GetRewindSummary_InvalidLiveLink_IsRefusedEvenWithExactPhysicalSnapshot(int restoredVersion)
     {
         var run = await HistoryTestSetup.Begin(fixture, CreateState);
         await run.Append(1);
@@ -282,7 +282,7 @@ public class LiveHistoryTests(AppFixture fixture)
             .GameSteps.Where(s => s.GameId == run.GameId && s.Version == 3)
             .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.RestoredVersion, restoredVersion));
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetHistorySummary(run.GameId, 3));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetRewindSummary(run.GameId, 3));
 
         Assert.NotNull(await run.History.LoadAt(run.GameId, 3, CancellationToken.None));
         await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.Rewind(run.GameId, 3, 2));
@@ -313,7 +313,7 @@ public class LiveHistoryTests(AppFixture fixture)
         Assert.Equal([1, 2, 3, 4, 5], versions);
         Assert.Equal(5, (await run.GetSummary()).GameVersion);
         await db.GameSteps.Where(s => s.GameId == run.GameId && s.Version == 3).ExecuteDeleteAsync();
-        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetHistorySummary(run.GameId, 5));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetRewindSummary(run.GameId, 5));
     }
 
     [Theory]
@@ -400,12 +400,12 @@ public class LiveHistoryTests(AppFixture fixture)
     [Theory]
     [InlineData(-1)]
     [InlineData(1)]
-    public async Task GetHistorySummary_VersionOutsideKnownHead_ThrowsArgumentOutOfRange(int version)
+    public async Task GetRewindSummary_VersionOutsideKnownHead_ThrowsArgumentOutOfRange(int version)
     {
         var run = await HistoryTestSetup.Begin(fixture, CreateState);
 
         var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            run.History.GetHistorySummary(run.GameId, version)
+            run.History.GetRewindSummary(run.GameId, version)
         );
 
         Assert.Equal("version", error.ParamName);
@@ -428,7 +428,7 @@ public class LiveHistoryTests(AppFixture fixture)
     }
 
     [Fact]
-    public async Task GetHistorySummary_MissingHeadStepWithExactSnapshot_ThrowsDespiteReconstructibleState()
+    public async Task GetRewindSummary_MissingHeadStepWithExactSnapshot_ThrowsDespiteReconstructibleState()
     {
         var run = await HistoryTestSetup.Begin(fixture, CreateState);
         await run.Append(1);
@@ -436,7 +436,7 @@ public class LiveHistoryTests(AppFixture fixture)
         await using var db = fixture.CreateDbContext();
         await db.GameSteps.Where(s => s.GameId == run.GameId && s.Version == 2).ExecuteDeleteAsync();
 
-        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetHistorySummary(run.GameId, 2));
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetRewindSummary(run.GameId, 2));
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.GetActorsForRange(run.GameId, 0, 2));
         await Assert.ThrowsAsync<InvalidOperationException>(() => run.History.Rewind(run.GameId, 2, 1));
