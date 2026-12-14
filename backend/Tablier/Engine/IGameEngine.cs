@@ -5,6 +5,8 @@ namespace Tablier.Engine;
 
 internal interface IGameEngine
 {
+    const int ActionRejected = -1;
+
     Task<CreateGameResult> Create(
         string owner,
         string idempotencyKey,
@@ -26,7 +28,7 @@ internal interface IGameEngine
         CancellationToken ct = default
     );
 
-    Task<bool> Execute(GameConnection connection, string action, KnownState knownState, CancellationToken ct = default);
+    Task<int> Execute(GameConnection connection, string action, KnownState knownState, CancellationToken ct = default);
 
     Task<MemberCommandRefusal?> RemoveMember(
         GameConnection connection,

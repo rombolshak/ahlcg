@@ -33,7 +33,7 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
             ct
         );
 
-    public Task<bool> Execute(
+    public Task<int> Execute(
         GameConnection connection,
         string action,
         KnownState knownState,
@@ -41,11 +41,8 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
     ) =>
         RunIfAdmitted(
             connection,
-            async () =>
-            {
-                return await ExecuteCore(connection.GameId, connection.UserId, action, knownState, ct) is not null;
-            },
-            refusal: false,
+            () => ExecuteCore(connection.GameId, connection.UserId, action, knownState, ct),
+            refusal: IGameEngine.ActionRejected,
             ct
         );
 
@@ -102,7 +99,7 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         return new MemberSnapshot(new MemberEnvelope(envelope.SyncId, envelope.Version, engine, view), actions);
     }
 
-    private async Task<int?> ExecuteCore(
+    private async Task<int> ExecuteCore(
         Guid gameId,
         string member,
         string action,
@@ -116,7 +113,7 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         if (!IsOffered(stored.State, member, action))
         {
             LogActionRejectedNotOffered(logger, gameId, member, action);
-            return null;
+            return IGameEngine.ActionRejected;
         }
 
         var result = rules.Processor.Execute(stored.State, member, action);
@@ -136,7 +133,7 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
             LogAppendConflict(logger, gameId, stored.Version);
             GameEnvelopes<TConfiguration, TState, TView>.Invalidate(gameId);
             await RequestReset(gameId);
-            return null;
+            return IGameEngine.ActionRejected;
         }
 
         LogStepCommitted(logger, gameId, member, committed.Version);

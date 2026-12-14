@@ -245,8 +245,8 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.NotNull(rebuilt);
         Assert.NotEqual(first.SyncId, rebuilt.SyncId);
 
-        Assert.True(await run.Execute(run.Connection, FixtureActions.SharedIncrement));
-        Assert.True(await run.Execute(run.Connection, FixtureActions.SharedIncrement));
+        Assert.Equal(1, await run.Execute(run.Connection, FixtureActions.SharedIncrement));
+        Assert.Equal(2, await run.Execute(run.Connection, FixtureActions.SharedIncrement));
         var history = new GameHistory<FixtureState>(run.Db, NullLogger<GameHistory<FixtureState>>.Instance);
         await history.Rewind(run.GameId, expectedVersion: 2, targetVersion: 1);
         await run.Cache.Remove(run.GameId);
@@ -406,7 +406,7 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.Equal(2, (await run.GetSnapshot(run.Connection))!.Envelope.Engine.GameVersion);
         Assert.Null(await run.Engine.GetMembers(first));
         Assert.Null(await run.GetSnapshot(first));
-        Assert.False(await run.Execute(second, "shared:inc"));
+        Assert.Equal(-1, await run.Execute(second, "shared:inc"));
         Assert.Equal(MemberCommandRefusal.NotAMember, await run.SetMemberCount(first, 2));
         Assert.Equal(4, run.Groups.Removals.Count);
         Assert.Equal(1, run.Clients.StateChanges);
@@ -584,7 +584,7 @@ public class GameMembershipTests(AppFixture fixture)
         public async Task<MemberCommandRefusal?> SetMemberCount(GameConnection connection, int count) =>
             await Engine.SetMemberCount(connection, count, await GetKnownState());
 
-        public async Task<bool> Execute(GameConnection connection, string action) =>
+        public async Task<int> Execute(GameConnection connection, string action) =>
             await Engine.Execute(connection, action, await GetKnownState());
 
         public async ValueTask DisposeAsync()

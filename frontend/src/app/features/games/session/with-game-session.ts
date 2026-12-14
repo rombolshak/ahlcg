@@ -12,8 +12,7 @@ const SNAPSHOT_RETRY_DELAY_MS = 1000;
 const SNAPSHOT_RETRIES = 2;
 
 interface PendingAction {
-  accepted: boolean;
-  gameObserved: boolean;
+  committedVersion: number | null;
 }
 
 interface GameSessionState<TView> {
@@ -64,6 +63,7 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
       let retryTimer: ReturnType<typeof setTimeout> | undefined;
       let syncing = false;
       let needsSync = false;
+      let requiredGameVersion = 0;
       let buffer: EnvelopeDelta[] = [];
       const retired = new Set<string>();
       const cancelActionTimer = (): void => {
@@ -79,12 +79,14 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
       const install = (snapshot: MemberSnapshot | null): boolean => {
         drop();
         if (snapshot === null) {
+          requiredGameVersion = 0;
           patchState(store, { status: 'empty', viewModel: null, _known: null, _engine: null, _confirmedView: null, _offeredActions: {} });
           return true;
         }
         const { envelope, actions } = snapshot;
         const view = validateView(envelope.game);
         const engine = validateEngine(envelope.engine);
+        if (engine.gameVersion < requiredGameVersion) return false;
         const previous = store._known();
         if (
           previous &&
@@ -94,6 +96,7 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
         )
           return false;
         if (previous?.syncId !== undefined && previous.syncId !== envelope.syncId) retired.add(previous.syncId);
+        requiredGameVersion = 0;
         patchState(store, {
           status: 'ready',
           viewModel: view,
@@ -124,7 +127,9 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
               sync(reason, retryBuffered, retries - 1);
             }, SNAPSHOT_RETRY_DELAY_MS);
         };
-        snapshotSubscription = connection.getState(store._known()).subscribe({
+        const known = store._known();
+        const hint = known && known.gameVersion < requiredGameVersion ? { ...known, gameVersion: requiredGameVersion } : known;
+        snapshotSubscription = connection.getState(hint).subscribe({
           next: snapshot => {
             try {
               const installed = install(snapshot);
@@ -191,9 +196,9 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
             _confirmedView: nextView,
             _offeredActions: change.actions ?? store._offeredActions(),
             ...(pending === null || gameChanged ? { viewModel: nextView } : {}),
-            ...(pending !== null && gameChanged ? { _pendingAction: { ...pending, gameObserved: true } } : {}),
           });
-          if (gameChanged && pending?.accepted) sync('action');
+          const committedVersion = pending?.committedVersion;
+          if (typeof committedVersion === 'number' && nextEngine.gameVersion >= committedVersion) sync('action');
         } catch (error) {
           console.error('Could not apply game change', error);
           sync('invalid');
@@ -209,6 +214,7 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
           buffer = [];
           syncing = false;
           needsSync = false;
+          requiredGameVersion = 0;
           patchState(store, {
             status: 'loading',
             viewModel: null,
@@ -238,6 +244,7 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
           clearTimeout(retryTimer);
           connection.disconnect();
           drop();
+          requiredGameVersion = 0;
           patchState(store, { _syncing: true });
         },
         setMembersCount(count: number): Observable<void> {
@@ -250,18 +257,23 @@ export function withGameSession<TView>(viewSchema: (data: unknown) => TView | Ar
           const known = store._known();
           const patch = store._offeredActions()[actionId];
           if (view === null || known === null || patch === undefined) throw new Error(`Action ${actionId} is not available`);
-          patchState(store, { viewModel: validateView(applyJsonPatch(view, patch)), _pendingAction: { accepted: false, gameObserved: false } });
+          patchState(store, { viewModel: validateView(applyJsonPatch(view, patch)), _pendingAction: { committedVersion: null } });
           executeSubscription = connection.execute(actionId, known).subscribe({
-            next: accepted => {
-              const pending = store._pendingAction();
-              if (!accepted) drop();
-              else if (pending?.gameObserved) sync('action');
-              else if (pending) {
-                patchState(store, { _pendingAction: { ...pending, accepted: true } });
-                actionTimer = setTimeout(() => {
-                  sync('timeout');
-                }, ACTION_SYNC_DELAY_MS);
+            next: committedVersion => {
+              if (store._pendingAction() === null) return;
+              if (committedVersion === -1) {
+                drop();
+                return;
               }
+              requiredGameVersion = committedVersion;
+              if ((store._known()?.gameVersion ?? 0) >= committedVersion) {
+                sync('action');
+                return;
+              }
+              patchState(store, { _pendingAction: { committedVersion } });
+              actionTimer = setTimeout(() => {
+                sync('timeout');
+              }, ACTION_SYNC_DELAY_MS);
             },
             error: (error: unknown) => {
               drop();

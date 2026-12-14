@@ -10,6 +10,7 @@ const exitReason = type("'NotAMember'");
 const pingTimestamp = type('string.date.parse');
 const gameMember = type({ userId: 'string', userName: 'string | null', isAnonymous: 'boolean' });
 const memberCommandResult = type("'NotAMember' | 'LastMember' | 'BelowMemberCount' | 'OutsideAllowedRange' | null");
+const executeResult = type('-1 | 0 < number.integer <= 2147483647');
 const operation = type({ op: "'add' | 'replace' | 'test'", path: 'string', value: 'unknown' })
   .or({ op: "'remove'", path: 'string' })
   .or({ op: "'move' | 'copy'", from: 'string', path: 'string' });
@@ -127,10 +128,10 @@ export class GameConnectionService {
       }),
     );
   }
-  public execute(action: string, known: KnownState): Observable<boolean> {
+  public execute(action: string, known: KnownState): Observable<number> {
     return this.invoke('Execute', action, known).pipe(
       map(value => {
-        const validated = type('boolean')(value);
+        const validated = executeResult(value);
         if (validated instanceof ArkErrors) return validated.throw();
         return validated;
       }),

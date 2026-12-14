@@ -33,7 +33,7 @@ describe('withGameSession', () => {
   beforeEach(() => {
     events = new Subject();
     getState = vi.fn().mockReturnValue(of(snapshot(1)));
-    execute = vi.fn().mockReturnValue(new Subject<boolean>());
+    execute = vi.fn().mockReturnValue(new Subject<number>());
     TestBed.configureTestingModule({
       providers: [
         TestStore,
@@ -84,7 +84,7 @@ describe('withGameSession', () => {
     expect(getState).toHaveBeenLastCalledWith({ syncId, version: 1, gameVersion: 1 });
   });
   it('should keep the preview across an engine-only event and clear it on a game commit', () => {
-    const answer = new Subject<boolean>();
+    const answer = new Subject<number>();
     execute.mockReturnValue(answer);
     sync();
     store.choose('add');
@@ -97,15 +97,15 @@ describe('withGameSession', () => {
     const confirmed = snapshot(3, ['x']);
     confirmed.envelope.engine.gameVersion = 2;
     getState.mockReturnValue(of(confirmed));
-    answer.next(true);
+    answer.next(2);
     expect(store.availableActions()).toEqual(['add']);
   });
   it('should drop a refused preview and never replay it', () => {
-    const answer = new Subject<boolean>();
+    const answer = new Subject<number>();
     execute.mockReturnValue(answer);
     sync();
     store.choose('add');
-    answer.next(false);
+    answer.next(-1);
     expect(store.viewModel()?.items).toEqual([]);
     expect(execute).toHaveBeenCalledOnce();
   });
@@ -137,11 +137,11 @@ describe('withGameSession', () => {
     expect(store.viewModel()?.items).toEqual(['new']);
   });
   it('should keep an accepted preview until the game commit arrives', () => {
-    const answer = new Subject<boolean>();
+    const answer = new Subject<number>();
     execute.mockReturnValue(answer);
     sync();
     store.choose('add');
-    answer.next(true);
+    answer.next(2);
     expect(store.viewModel()?.items).toEqual(['x']);
     expect(store.availableActions()).toEqual([]);
     getState.mockReturnValue(of(snapshot(2, ['x'])));
@@ -150,8 +150,8 @@ describe('withGameSession', () => {
     expect(store.availableActions()).toEqual(['add']);
   });
   it('should ignore a late answer after a commit and a subsequent action', () => {
-    const first = new Subject<boolean>();
-    const second = new Subject<boolean>();
+    const first = new Subject<number>();
+    const second = new Subject<number>();
     execute.mockReturnValueOnce(first).mockReturnValueOnce(second);
     sync();
     store.choose('add');
@@ -160,9 +160,9 @@ describe('withGameSession', () => {
       store.choose('add');
     }).toThrow();
     getState.mockReturnValue(of(snapshot(2, ['x'])));
-    first.next(true);
+    first.next(2);
     store.choose('add');
-    first.next(false);
+    first.next(-1);
     expect(store.viewModel()?.items).toEqual(['x', 'x']);
     expect(store.availableActions()).toEqual([]);
   });
@@ -223,16 +223,16 @@ describe('withGameSession', () => {
   it('should fetch one authoritative snapshot when an accepted action has no game event', () => {
     vi.useFakeTimers();
     try {
-      const answer = new Subject<boolean>();
+      const answer = new Subject<number>();
       const request = new Subject<MemberSnapshot | null>();
       execute.mockReturnValue(answer);
       sync();
       store.choose('add');
-      answer.next(true);
+      answer.next(2);
       getState.mockReturnValue(request);
       vi.advanceTimersByTime(2000);
       expect(getState).toHaveBeenCalledTimes(2);
-      expect(getState).toHaveBeenLastCalledWith({ syncId, version: 1, gameVersion: 1 });
+      expect(getState).toHaveBeenLastCalledWith({ syncId, version: 1, gameVersion: 2 });
       expect(store.availableActions()).toEqual([]);
       request.next(snapshot(2, ['x']));
       expect(store.viewModel()?.items).toEqual(['x']);
@@ -247,11 +247,11 @@ describe('withGameSession', () => {
   it('should reconcile immediately when a game event arrives after acceptance', () => {
     vi.useFakeTimers();
     try {
-      const answer = new Subject<boolean>();
+      const answer = new Subject<number>();
       execute.mockReturnValue(answer);
       sync();
       store.choose('add');
-      answer.next(true);
+      answer.next(2);
       getState.mockReturnValue(of(snapshot(2, ['x'])));
       emit(change(2));
       vi.advanceTimersByTime(5000);
@@ -262,7 +262,7 @@ describe('withGameSession', () => {
     }
   });
   it('should keep choices blocked during reset and fence the old action response', () => {
-    const answer = new Subject<boolean>();
+    const answer = new Subject<number>();
     const request = new Subject<MemberSnapshot | null>();
     execute.mockReturnValue(answer);
     sync();
@@ -273,7 +273,7 @@ describe('withGameSession', () => {
     expect(() => {
       store.choose('add');
     }).toThrow();
-    answer.next(true);
+    answer.next(2);
     request.next(snapshot(2, ['confirmed']));
     expect(store.viewModel()?.items).toEqual(['confirmed']);
     expect(store.availableActions()).toEqual(['add']);
@@ -295,12 +295,12 @@ describe('withGameSession', () => {
     expect(store.availableActions()).toEqual(['add']);
   });
   it('should suspend choices and cancel a pending action on reconnect', () => {
-    const answer = new Subject<boolean>();
+    const answer = new Subject<number>();
     execute.mockReturnValue(answer);
     sync();
     store.choose('add');
     events.next({ kind: 'suspend' });
-    answer.next(true);
+    answer.next(2);
     expect(store.availableActions()).toEqual([]);
     getState.mockReturnValue(of(snapshot(2)));
     events.next({ kind: 'sync', reason: 'reconnect' });
@@ -341,28 +341,56 @@ describe('withGameSession', () => {
       vi.useRealTimers();
     }
   });
-  it.each(['response first', 'delta first'])('should reconcile an accepted action after another player update: %s', order => {
-    const answer = new Subject<boolean>();
+  it.each(['response first', 'delta first'])('should wait for the action version after another player update: %s', order => {
+    const answer = new Subject<number>();
     const request = new Subject<MemberSnapshot | null>();
     execute.mockReturnValue(answer);
     sync();
     store.choose('add');
     getState.mockReturnValue(request);
     if (order === 'response first') {
-      answer.next(true);
+      answer.next(3);
       emit(change(2, { gamePatch: [{ op: 'add', path: '/items/-', value: 'other' }] }));
     } else {
       emit(change(2, { gamePatch: [{ op: 'add', path: '/items/-', value: 'other' }] }));
-      answer.next(true);
+      answer.next(3);
     }
     expect(store.viewModel()?.items).toEqual(['other']);
     expect(store.availableActions()).toEqual([]);
+    expect(getState).toHaveBeenCalledTimes(1);
+    emit(change(3));
     expect(getState).toHaveBeenCalledTimes(2);
-    expect(getState).toHaveBeenLastCalledWith({ syncId, version: 2, gameVersion: 2 });
+    expect(getState).toHaveBeenLastCalledWith({ syncId, version: 3, gameVersion: 3 });
     request.next(snapshot(3, ['other', 'x']));
     expect(store.viewModel()?.items).toEqual(['other', 'x']);
     expect(store.availableActions()).toEqual(['add']);
     expect(execute).toHaveBeenCalledOnce();
+  });
+  it.each(['retry timer', 'incoming delta'])('should keep the commit version after a stale timeout snapshot: %s', trigger => {
+    vi.useFakeTimers();
+    try {
+      const answer = new Subject<number>();
+      execute.mockReturnValue(answer);
+      sync();
+      store.choose('add');
+      answer.next(2);
+      getState.mockReturnValueOnce(of(snapshot(1)));
+      if (trigger === 'incoming delta') getState.mockReturnValueOnce(of(snapshot(1)));
+      getState.mockReturnValueOnce(of(snapshot(2, ['x'])));
+
+      vi.advanceTimersByTime(2000);
+      expect(store.availableActions()).toEqual([]);
+      if (trigger === 'incoming delta') {
+        emit(change(2, { enginePatch: [{ op: 'replace', path: '/inviteCode', value: 'ABC' }], gamePatch: [], actions: null }));
+      }
+      expect(store.availableActions()).toEqual([]);
+      vi.advanceTimersByTime(1000);
+      expect(getState).toHaveBeenLastCalledWith({ syncId, version: 1, gameVersion: 2 });
+      expect(store.viewModel()?.items).toEqual(['x']);
+      expect(store.availableActions()).toEqual(['add']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it('should bound failed snapshot retries and let a fresh sync recover', () => {
     vi.useFakeTimers();

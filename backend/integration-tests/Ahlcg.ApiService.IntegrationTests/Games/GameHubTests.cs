@@ -177,11 +177,13 @@ public class GameHubTests(AppFixture fixture)
 
         Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(firstExit.Task));
         Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(secondExit.Task));
-        Assert.False(
-            await first.InvokeAsync<bool>(nameof(GameHub.Execute), "shared:inc", await GetKnown(ownerConnection))
+        Assert.Equal(
+            -1,
+            await first.InvokeAsync<int>(nameof(GameHub.Execute), "shared:inc", await GetKnown(ownerConnection))
         );
-        Assert.False(
-            await second.InvokeAsync<bool>(nameof(GameHub.Execute), "shared:inc", await GetKnown(ownerConnection))
+        Assert.Equal(
+            -1,
+            await second.InvokeAsync<int>(nameof(GameHub.Execute), "shared:inc", await GetKnown(ownerConnection))
         );
         Assert.NotEqual(oldCode, await GetInvite(ownerConnection));
         var rejoin = await target.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(oldCode));

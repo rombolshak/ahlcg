@@ -99,12 +99,12 @@ public class GameEndpointsTests(AppFixture fixture)
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={original.Id}");
         await connection.StartAsync();
         var snapshot = await HubTestSupport.GetSnapshot(connection);
-        var committed = await connection.InvokeAsync<bool>(
+        var committed = await connection.InvokeAsync<int>(
             nameof(GameHub.Execute),
             "shared:inc",
             HubTestSupport.GetKnownState(snapshot)
         );
-        Assert.True(committed);
+        Assert.Equal(1, committed);
         await using var db = fixture.CreateDbContext();
         var stepsBefore = await db.GameSteps.CountAsync(s => s.GameId == original.Id);
         var snapshotsBefore = await db.GameSnapshots.CountAsync(s => s.GameId == original.Id);

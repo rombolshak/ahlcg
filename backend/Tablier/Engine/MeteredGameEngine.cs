@@ -54,7 +54,7 @@ internal sealed class MeteredGameEngine(IGameEngine inner, TablierMetrics metric
             state => state is null ? OutcomeRefused : OutcomeOk
         );
 
-    public Task<bool> Execute(
+    public Task<int> Execute(
         GameConnection connection,
         string action,
         KnownState knownState,
@@ -63,7 +63,7 @@ internal sealed class MeteredGameEngine(IGameEngine inner, TablierMetrics metric
         MeasureAsync(
             "execute",
             () => inner.Execute(connection, action, knownState, ct),
-            result => result ? OutcomeOk : OutcomeRefused
+            version => version > 0 ? OutcomeOk : OutcomeRefused
         );
 
     public Task<MemberCommandRefusal?> RemoveMember(

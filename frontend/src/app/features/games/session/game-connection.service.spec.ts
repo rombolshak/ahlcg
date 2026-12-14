@@ -46,10 +46,14 @@ describe('GameConnectionService', () => {
     expect(await firstValueFrom(service.getState(null))).toEqual(snapshot);
     expect(invoke).toHaveBeenCalledWith('GetState', null);
   });
-  it('should send confirmed state with commands and return the boolean', async () => {
-    invoke.mockResolvedValue(true);
-    expect(await firstValueFrom(service.execute('add', known))).toBe(true);
+  it.each([3, -1])('should send confirmed state and return the action result %s', async result => {
+    invoke.mockResolvedValue(result);
+    expect(await firstValueFrom(service.execute('add', known))).toBe(result);
     expect(invoke).toHaveBeenCalledWith('Execute', 'add', known);
+  });
+  it.each([0, -2, 1.5, null, true])('should reject an invalid action result %s', async result => {
+    invoke.mockResolvedValue(result);
+    await expect(firstValueFrom(service.execute('add', known))).rejects.toBeDefined();
   });
   it('should reject malformed wire values', async () => {
     invoke.mockResolvedValue({ ...snapshot, envelope: { ...snapshot.envelope, engine: { ...snapshot.envelope.engine, members: 'bad' } } });

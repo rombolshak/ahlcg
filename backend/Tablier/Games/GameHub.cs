@@ -13,7 +13,7 @@ internal sealed class GameHub(IGameEngine engine, TimeProvider timeProvider) : H
     public Task<MemberSnapshot?> GetState(KnownState? knownState = null) =>
         engine.GetSnapshot(GetConnection(), knownState, Context.ConnectionAborted);
 
-    public Task<bool> Execute(string action, KnownState knownState) =>
+    public Task<int> Execute(string action, KnownState knownState) =>
         engine.Execute(GetConnection(), action, knownState, Context.ConnectionAborted);
 
     public Task<IReadOnlyList<MemberDto>?> GetMembers() =>

@@ -43,7 +43,7 @@ A missing or unparseable `gameId`, or a missing user id, still throws `HubExcept
 | Client → server | `GetMembers()` | returns identities ordered by join time with `userId`, nullable `userName` and `isAnonymous`, or `null` when admission or persisted membership fails |
 | Client → server | `RemoveMember(userId, knownState)` | returns `null` on success or an absent target, `NotAMember` for failed admission/membership, or `LastMember` when removal would empty the game |
 | Client → server | `SetMemberCount(count, knownState)` | returns `null` on success, `NotAMember` for failed admission/membership, `BelowMemberCount` below the roster size, or `OutsideAllowedRange` outside module capacity limits |
-| Client → server | `Execute(action, knownState)` | returns `true` for acceptance or `false` for definite refusal. Infrastructure faults fail the invocation |
+| Client → server | `Execute(action, knownState)` | returns the positive durable game version of the committed player step or `-1` for definite refusal. Infrastructure faults fail the invocation |
 | Server → client | `Exit` | an `ExitReason` sent to a refused caller or every live tab of a removed member. Stop the connection |
 | Server → client | `EnvelopeChanged` | per-member `EnvelopeDelta(SyncId, Version, EnginePatch, GamePatch, Actions)` |
 | Server → client | `ResetRequired` | requests a full `GetState` synchronization |

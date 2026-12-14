@@ -82,7 +82,7 @@ internal sealed class GameEngine<TConfiguration, TState, TView> : IGameEngine
         CancellationToken ct = default
     ) => _gameplay.GetSnapshot(connection, knownState, ct);
 
-    public Task<bool> Execute(
+    public Task<int> Execute(
         GameConnection connection,
         string action,
         KnownState knownState,

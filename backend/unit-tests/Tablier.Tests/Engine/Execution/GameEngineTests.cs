@@ -353,7 +353,7 @@ public class GameEngineTests
         var run = CreateRun(loads: [Open], appends: []);
         var stranger = new GameConnection(GameId, Member, "other-connection");
 
-        Assert.False(await run.Engine.Execute(stranger, Increment, Known));
+        Assert.Equal(-1, await run.Engine.Execute(stranger, Increment, Known));
 
         run.History.Verify(h => h.LoadCurrent(It.IsAny<Guid>(), It.IsAny<CancellationToken>()), Times.Never);
     }
@@ -427,7 +427,7 @@ public class GameEngineTests
                 ),
             Times.Once
         );
-        Assert.False(await run.Engine.Execute(target, Increment, Known));
+        Assert.Equal(-1, await run.Engine.Execute(target, Increment, Known));
     }
 
     [Fact]
@@ -450,7 +450,7 @@ public class GameEngineTests
             });
 
         var removal = run.Engine.RemoveMember(Connection, Leaver, Known);
-        Task<bool> queued;
+        Task<int> queued;
         try
         {
             var reached = await Task.WhenAny(entered.Task, removal).WaitAsync(TimeSpan.FromSeconds(5));
@@ -463,7 +463,7 @@ public class GameEngineTests
             release.TrySetResult();
         }
         Assert.Null(await removal);
-        Assert.False(await queued);
+        Assert.Equal(-1, await queued);
         run.History.Verify(h => h.LoadCurrent(GameId, It.IsAny<CancellationToken>()), Times.Once);
     }
 
@@ -535,12 +535,12 @@ public class GameEngineTests
         var executed = await run.Engine.Execute(Connection, Increment, Known, CancellationToken.None);
 
         // then
-        Assert.False(executed);
+        Assert.Equal(-1, executed);
         run.Client.Verify(c => c.ResetRequired(), Times.Once);
     }
 
     [Fact]
-    public async Task Execute_AppendRefusedOnEveryAttempt_ReturnsNullAndSendsNothing()
+    public async Task Execute_AppendRefusedOnEveryAttempt_ReturnsRejectionAndSendsNothing()
     {
         // given
         var run = CreateRun(loads: [Open], appends: [false, false, false]);
@@ -550,12 +550,12 @@ public class GameEngineTests
         var executed = await run.Engine.Execute(Connection, Increment, Known, CancellationToken.None);
 
         // then
-        Assert.False(executed);
+        Assert.Equal(-1, executed);
         run.Client.Verify(c => c.EnvelopeChanged(It.IsAny<EnvelopeDelta>()), Times.Never);
     }
 
     [Fact]
-    public async Task Execute_StateDoesNotOfferAction_ReturnsNullWithoutAppending()
+    public async Task Execute_StateDoesNotOfferAction_ReturnsRejectionWithoutAppending()
     {
         // given
         var run = CreateRun(loads: [Closed], appends: []);
@@ -565,7 +565,7 @@ public class GameEngineTests
         var executed = await run.Engine.Execute(Connection, Increment, Known, CancellationToken.None);
 
         // then
-        Assert.False(executed);
+        Assert.Equal(-1, executed);
         run.History.Verify(
             h =>
                 h.Append(
@@ -590,7 +590,7 @@ public class GameEngineTests
         var executed = await run.Engine.Execute(Connection, Close, Known, CancellationToken.None);
 
         // then
-        Assert.True(executed);
+        Assert.Equal(1, executed);
         run.Client.Verify(c => c.EnvelopeChanged(It.IsAny<EnvelopeDelta>()), Times.Once);
     }
 
@@ -605,12 +605,12 @@ public class GameEngineTests
         var executed = await run.Engine.Execute(Connection, Close, Known, CancellationToken.None);
 
         // then
-        Assert.True(executed);
+        Assert.Equal(1, executed);
         run.Client.Verify(c => c.EnvelopeChanged(It.IsAny<EnvelopeDelta>()), Times.Exactly(2));
     }
 
     [Fact]
-    public async Task Execute_AutomaticStepFails_ReturnsAcceptedAndRequestsReset()
+    public async Task Execute_AutomaticStepFails_ReturnsCommittedVersionAndRequestsReset()
     {
         var run = CreateRun(loads: [Open], appends: []);
         await run.AddGame(Member);
@@ -626,7 +626,7 @@ public class GameEngineTests
             .ReturnsAsync(new StoredState<TestState>(1, Closed))
             .ThrowsAsync(new InvalidOperationException("automatic step"));
 
-        Assert.True(await run.Engine.Execute(Connection, Close, Known));
+        Assert.Equal(1, await run.Engine.Execute(Connection, Close, Known));
 
         run.Client.Verify(c => c.EnvelopeChanged(It.IsAny<EnvelopeDelta>()), Times.Once);
         run.Client.Verify(c => c.ResetRequired(), Times.Once);
@@ -645,7 +645,7 @@ public class GameEngineTests
             .ThrowsAsync(new InvalidOperationException("publication"));
         var executed = await run.Engine.Execute(Connection, Close, Known);
 
-        Assert.True(executed);
+        Assert.Equal(1, executed);
         run.Cache.Verify(c => c.Remove(GameId, It.IsAny<CancellationToken>()), Times.Exactly(3));
         run.History.Verify(
             h =>
@@ -679,7 +679,7 @@ public class GameEngineTests
             .Returns(failed.Object)
             .Returns(received.Object);
 
-        Assert.True(await run.Engine.Execute(Connection, Increment, Known));
+        Assert.Equal(1, await run.Engine.Execute(Connection, Increment, Known));
 
         failed.Verify(c => c.EnvelopeChanged(It.IsAny<EnvelopeDelta>()), Times.Once);
         received.Verify(c => c.EnvelopeChanged(It.IsAny<EnvelopeDelta>()), Times.Once);
@@ -718,7 +718,7 @@ public class GameEngineTests
 
         var executed = await run.Engine.Execute(Connection, Increment, Known);
 
-        Assert.True(executed);
+        Assert.Equal(1, executed);
         run.Cache.Verify(c => c.Read(GameId, It.IsAny<CancellationToken>()), Times.Once);
         run.Cache.Verify(
             c =>
@@ -870,7 +870,7 @@ public class GameEngineTests
         secondRun.History.Verify(h => h.LoadCurrent(GameId, It.IsAny<CancellationToken>()), Times.Never);
         release.SetResult();
         await first;
-        Assert.True(await secondRun.Engine.Execute(Connection, Increment, Known, CancellationToken.None));
+        Assert.Equal(1, await secondRun.Engine.Execute(Connection, Increment, Known, CancellationToken.None));
     }
 
     [Theory]

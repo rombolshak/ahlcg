@@ -107,7 +107,7 @@ public class GameStepLoopTests(AppFixture fixture)
         var executed = await game.ExecuteAsync("shared:inc");
 
         var change = await game.NextChangeAsync();
-        Assert.True(executed);
+        Assert.Equal(1, executed);
         Assert.Equal(
             sync.GetProperty("envelope").GetProperty("version").GetInt32() + 1,
             change.GetProperty("version").GetInt32()
@@ -144,13 +144,13 @@ public class GameStepLoopTests(AppFixture fixture)
     }
 
     [Fact]
-    public async Task Execute_ActionNotOffered_ReturnsNullAndChangesNothing()
+    public async Task Execute_ActionNotOffered_ReturnsRejectionAndChangesNothing()
     {
         await using var game = await StartGameAsync();
 
         var executed = await game.ExecuteAsync("nope");
 
-        Assert.False(executed);
+        Assert.Equal(-1, executed);
         Assert.False(await game.HasChangeWithin(TimeSpan.FromMilliseconds(500)));
         await using var db = fixture.CreateDbContext();
         Assert.False(await db.GameSteps.AnyAsync(s => s.GameId == game.GameId));
@@ -164,7 +164,7 @@ public class GameStepLoopTests(AppFixture fixture)
 
         var executed = await game.ExecuteAsync("reveal");
 
-        Assert.True(executed);
+        Assert.Equal(1, executed);
         var pending = await game.NextChangeAsync();
         var advanced = await game.NextChangeAsync();
         Assert.Equal(
@@ -197,7 +197,7 @@ public class GameStepLoopTests(AppFixture fixture)
 
         var results = await Task.WhenAll(first.ExecuteAsync("shared:inc"), second.ExecuteAsync("shared:inc"));
 
-        Assert.All(results, Assert.True);
+        Assert.Equal([1, 2], results.Order());
         await using var db = fixture.CreateDbContext();
         var versions = await db
             .GameSteps.Where(s => s.GameId == first.GameId)
@@ -294,7 +294,7 @@ public class GameStepLoopTests(AppFixture fixture)
 
         var executed = await owner.ExecuteAsync("shared:inc");
 
-        Assert.True(executed);
+        Assert.Equal(HubTestSupport.GetKnownState(ownerSync).GameVersion + 1, executed);
         var ownerChange = await owner.NextChangeAsync();
         var memberChange = await member.NextChangeAsync();
         Assert.Equal(
@@ -366,8 +366,9 @@ public class GameStepLoopTests(AppFixture fixture)
             slot?["userId"]?.GetValue<string>() == member.UserId
         );
         Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(member.Exited));
-        Assert.False(
-            await member.Connection.InvokeAsync<bool>(
+        Assert.Equal(
+            -1,
+            await member.Connection.InvokeAsync<int>(
                 nameof(GameHub.Execute),
                 "shared:inc",
                 HubTestSupport.GetKnownState(ownerSync)
@@ -541,8 +542,8 @@ public class GameStepLoopTests(AppFixture fixture)
         public async Task<string?> ReadNextInvite() =>
             (await GetStateAsync()).GetProperty("envelope").GetProperty("engine").GetProperty("inviteCode").GetString();
 
-        public async Task<bool> ExecuteAsync(string action) =>
-            await Connection.InvokeAsync<bool>(
+        public async Task<int> ExecuteAsync(string action) =>
+            await Connection.InvokeAsync<int>(
                 nameof(GameHub.Execute),
                 action,
                 HubTestSupport.GetKnownState(await GetStateAsync())
