@@ -19,6 +19,7 @@ using Tablier.Engine.History;
 using Tablier.Games;
 using Tablier.Games.Sessions;
 using Tablier.Games.State;
+using Tablier.Telemetry;
 
 namespace Ahlcg.ApiService.IntegrationTests.Engine.Execution;
 
@@ -501,17 +502,12 @@ public class GameMembershipTests(AppFixture fixture)
         var clients = new RecordingClients(hub.Clients);
         var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
         var cache = new FailingCache(new GameStateCache<FixtureState>(redis), db, clients);
-        var engine = new GameEngine<FixtureConfiguration, FixtureState, FixtureView>(
-            CreateRules(),
-            new GameHistory<FixtureState>(db, NullLogger<GameHistory<FixtureState>>.Instance),
-            cache,
-            new GameMutationGate(),
+        var engine = CreateEngine(
             db,
+            cache,
             new RecordingHub(clients, groups),
-            Options.Create(new JsonHubProtocolOptions()),
             sessions,
-            TimeProvider.System,
-            NullLogger<GameEngine<FixtureConfiguration, FixtureState, FixtureView>>.Instance
+            provider.GetRequiredService<IMeterFactory>()
         );
         var result = await engine.Create(owner, Guid.NewGuid().ToString(), JsonElement.Parse("{}"));
         var created = Assert.IsType<CreateGameResult.Created>(result.Value);
@@ -545,6 +541,61 @@ public class GameMembershipTests(AppFixture fixture)
         services.AddLogging().AddMetrics();
         services.AddSignalR();
         return services.BuildServiceProvider();
+    }
+
+    private static IGameEngine CreateEngine(
+        ApplicationDbContext db,
+        IGameStateCache<FixtureState> cache,
+        IHubContext<GameHub, IGameClient> hub,
+        GameSessions sessions,
+        IMeterFactory meterFactory
+    )
+    {
+        var rules = CreateRules();
+        var history = new GameHistory<FixtureState>(db, NullLogger<GameHistory<FixtureState>>.Instance);
+        var gate = new GameMutationGate();
+        var projection = new MemberViewProjection<FixtureState, FixtureView>(
+            rules.Processor,
+            rules.Projector,
+            Options.Create(new JsonHubProtocolOptions())
+        );
+        var envelopes = new GameEnvelopeCoordinator<FixtureConfiguration, FixtureState, FixtureView>(
+            rules,
+            history,
+            cache,
+            db,
+            hub,
+            projection,
+            sessions,
+            NullLogger<GameEnvelopeCoordinator<FixtureConfiguration, FixtureState, FixtureView>>.Instance
+        );
+        var gameplay = new GameGameplay<FixtureConfiguration, FixtureState, FixtureView>(
+            rules,
+            history,
+            gate,
+            sessions,
+            envelopes,
+            projection,
+            NullLogger<GameGameplay<FixtureConfiguration, FixtureState, FixtureView>>.Instance
+        );
+        var membership = new GameMembership<FixtureConfiguration, FixtureState, FixtureView>(
+            rules,
+            history,
+            gate,
+            db,
+            hub,
+            sessions,
+            TimeProvider.System,
+            gameplay,
+            envelopes,
+            NullLogger<GameMembership<FixtureConfiguration, FixtureState, FixtureView>>.Instance
+        );
+        return new MeteredGameEngine<FixtureConfiguration, FixtureState, FixtureView>(
+            membership,
+            gameplay,
+            new TablierMetrics(meterFactory),
+            TimeProvider.System
+        );
     }
 
     private static GameRules<FixtureConfiguration, FixtureState, FixtureView> CreateRules() =>

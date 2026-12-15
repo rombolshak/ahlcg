@@ -17,6 +17,7 @@ using Tablier.Engine.History.Live;
 using Tablier.Games;
 using Tablier.Games.Sessions;
 using Tablier.Games.State;
+using Tablier.Telemetry;
 
 namespace Tablier.Tests.Engine.Execution;
 
@@ -287,6 +288,50 @@ public class GameEngineTests
         Assert.NotNull(snapshot);
         Assert.NotEqual(cached.SyncId, snapshot.Envelope.SyncId);
         Assert.Single(snapshot.Envelope.Engine.Members);
+    }
+
+    [Fact]
+    public async Task SetMemberCount_UnverifiedCommitThenRetry_RequestsSnapshotOfRebuiltCapacity()
+    {
+        var run = CreateRun(loads: [Open], appends: []);
+        await run.AddGame(Member);
+        run.Sessions.Join(GameId, Member, Connection.ConnectionId, DateTimeOffset.UnixEpoch);
+        var stale = new GameEnvelope<TestState>(
+            Guid.CreateVersion7(),
+            3,
+            new EngineState(0, InviteCode: null, [new MemberSlot(Member, IsOnline: true)], RewindSummary.Empty),
+            Open
+        );
+        var cached = stale;
+        run.Cache.Setup(c => c.Read(GameId, It.IsAny<CancellationToken>())).ReturnsAsync(() => cached);
+        run.Cache.Setup(c => c.Write(GameId, It.IsAny<GameEnvelope<TestState>>(), It.IsAny<CancellationToken>()))
+            .Callback<Guid, GameEnvelope<TestState>, CancellationToken>((_, state, _) => cached = state)
+            .Returns(Task.CompletedTask);
+        var known = new KnownState(stale.SyncId, stale.Version, stale.Engine.GameVersion);
+        run.Failure.Error = new InvalidOperationException("capacity acknowledgement lost");
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.Engine.SetMemberCount(Connection, 2, known));
+        run.Client.Verify(c => c.ResetRequired(), Times.Once);
+        run.Failure.Error = null;
+        var game = await run.Db.Games.SingleAsync();
+        game.IntendedPlayersCount = 2;
+        await run.Db.SaveChangesAsync();
+
+        Assert.Null(await run.Engine.SetMemberCount(Connection, 2, known));
+
+        Assert.NotEqual(stale.SyncId, cached.SyncId);
+        Assert.Equal(0, cached.Version);
+        Assert.Equal(2, cached.Engine.Members.Count);
+        Assert.NotNull(cached.Engine.InviteCode);
+        run.Client.Verify(c => c.ResetRequired(), Times.Exactly(2));
+        run.Client.Verify(c => c.EnvelopeChanged(It.IsAny<EnvelopeDelta>()), Times.Never);
+        Assert.Null(
+            await run.Engine.SetMemberCount(
+                Connection,
+                2,
+                new KnownState(cached.SyncId, cached.Version, cached.Engine.GameVersion)
+            )
+        );
+        run.Client.Verify(c => c.ResetRequired(), Times.Exactly(2));
     }
 
     [Fact]
@@ -1069,7 +1114,6 @@ public class GameEngineTests
         var failure = new SaveFailure();
         var db = CreateDb(failure);
 
-        var rules = new TestRules();
         var cache = new Mock<IGameStateCache<TestState>>();
         var meterFactory = new ServiceCollection()
             .AddMetrics()
@@ -1077,19 +1121,72 @@ public class GameEngineTests
             .GetRequiredService<IMeterFactory>();
         var sessions = new GameSessions(meterFactory, NullLogger<GameSessions>.Instance);
         sessions.Admit(Connection, () => { });
-        var engine = new GameEngine<TestConfiguration, TestState, TestView>(
-            new GameRules<TestConfiguration, TestState, TestView>(rules, rules, rules),
+        var engine = CreateEngine(
             history.Object,
             cache.Object,
             mutationGate ?? new GameMutationGate(),
             db,
             hub.Object,
-            Options.Create(new JsonHubProtocolOptions()),
             sessions,
-            TimeProvider.System,
-            NullLogger<GameEngine<TestConfiguration, TestState, TestView>>.Instance
+            meterFactory
         );
         return new Run(engine, history, client, db, sessions, groups, failure, cache, GameId, hub);
+    }
+
+    private static IGameEngine CreateEngine(
+        IGameHistory<TestState> history,
+        IGameStateCache<TestState> cache,
+        GameMutationGate gate,
+        ApplicationDbContext db,
+        IHubContext<GameHub, IGameClient> hub,
+        GameSessions sessions,
+        IMeterFactory meterFactory
+    )
+    {
+        var rules = new TestRules();
+        var gameRules = new GameRules<TestConfiguration, TestState, TestView>(rules, rules, rules);
+        var projection = new MemberViewProjection<TestState, TestView>(
+            gameRules.Processor,
+            gameRules.Projector,
+            Options.Create(new JsonHubProtocolOptions())
+        );
+        var envelopes = new GameEnvelopeCoordinator<TestConfiguration, TestState, TestView>(
+            gameRules,
+            history,
+            cache,
+            db,
+            hub,
+            projection,
+            sessions,
+            NullLogger<GameEnvelopeCoordinator<TestConfiguration, TestState, TestView>>.Instance
+        );
+        var gameplay = new GameGameplay<TestConfiguration, TestState, TestView>(
+            gameRules,
+            history,
+            gate,
+            sessions,
+            envelopes,
+            projection,
+            NullLogger<GameGameplay<TestConfiguration, TestState, TestView>>.Instance
+        );
+        var membership = new GameMembership<TestConfiguration, TestState, TestView>(
+            gameRules,
+            history,
+            gate,
+            db,
+            hub,
+            sessions,
+            TimeProvider.System,
+            gameplay,
+            envelopes,
+            NullLogger<GameMembership<TestConfiguration, TestState, TestView>>.Instance
+        );
+        return new MeteredGameEngine<TestConfiguration, TestState, TestView>(
+            membership,
+            gameplay,
+            new TablierMetrics(meterFactory),
+            TimeProvider.System
+        );
     }
 
     private Mock<IGameHistory<TestState>> CreateHistory()
@@ -1126,7 +1223,7 @@ public class GameEngineTests
     }
 
     private sealed record Run(
-        GameEngine<TestConfiguration, TestState, TestView> Engine,
+        IGameEngine Engine,
         Mock<IGameHistory<TestState>> History,
         Mock<IGameClient> Client,
         ApplicationDbContext Db,

@@ -22,8 +22,8 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
     GameSessions sessions,
     TimeProvider timeProvider,
     GameGameplay<TConfiguration, TState, TView> gameplay,
-    GameEnvelopes<TConfiguration, TState, TView> envelopes,
-    ILogger logger
+    GameEnvelopeCoordinator<TConfiguration, TState, TView> envelopes,
+    ILogger<GameMembership<TConfiguration, TState, TView>> logger
 )
     where TState : ISchemaVersioned
 {
@@ -175,7 +175,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
                     connection.ConnectionId,
                     failedAt
                 );
-                GameEnvelopes<TConfiguration, TState, TView>.Invalidate(connection.GameId);
+                envelopes.Invalidate(connection.GameId);
                 if (failedChange.MemberPresenceChanged)
                     await RequestResetAfterDisconnect(connection);
                 await UpdateLastPlayedAtAfterFailure(connection, failedAt);
@@ -237,13 +237,6 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         int count,
         KnownState knownState,
         CancellationToken ct = default
-    ) => SetMemberCountCore(connection, count, knownState, ct);
-
-    private Task<MemberCommandRefusal?> SetMemberCountCore(
-        GameConnection connection,
-        int count,
-        KnownState? knownState,
-        CancellationToken ct
     ) =>
         gameplay.RunIfAdmitted<MemberCommandRefusal?>(
             connection,
@@ -271,7 +264,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
                 var before = await envelopes.Load(connection.GameId, knownState, ct);
                 if (count == game.IntendedPlayersCount)
                 {
-                    await ReconcileMemberCount(connection, game, before);
+                    await ReconcileMemberCount(connection, game, before, knownState);
                     return null;
                 }
                 game.IntendedPlayersCount = count;
@@ -358,7 +351,12 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         return committed;
     }
 
-    private async Task ReconcileMemberCount(GameConnection connection, Game game, GameEnvelope<TState> before)
+    private async Task ReconcileMemberCount(
+        GameConnection connection,
+        Game game,
+        GameEnvelope<TState> before,
+        KnownState knownState
+    )
     {
         sessions.SyncInviteCode(connection.GameId, game.Members.Count, game.IntendedPlayersCount);
         var reconciled = envelopes.ApplyRoster(before, game);
@@ -367,6 +365,8 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
             || !before.Engine.Members.SequenceEqual(reconciled.Engine.Members)
         )
             await envelopes.SaveAndPublish(connection.GameId, before, reconciled);
+        else if (knownState.SyncId != before.SyncId)
+            await envelopes.RequestReset(connection.GameId);
         else
             LogMemberCountUnchanged(logger, connection.GameId, connection.UserId);
     }
@@ -383,8 +383,9 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         {
             if (!verified)
             {
-                GameEnvelopes<TConfiguration, TState, TView>.Invalidate(connection.GameId);
+                envelopes.Invalidate(connection.GameId);
                 LogMutationUnverified(logger, connection.GameId, "capacity");
+                await envelopes.RequestReset(connection.GameId);
             }
         }
     }
@@ -434,8 +435,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
             );
             if (outcome.Committed is not null)
             {
-                var advanced = GameEnvelopes<TConfiguration, TState, TView>.ApplyStep(
-                    outcome.Envelope!,
+                var advanced = outcome.Envelope!.ApplyStep(
                     outcome.Step!,
                     choice: null,
                     gameVersion: outcome.Committed.Version
@@ -550,7 +550,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
     private async Task<JoinOutcome> AppendJoinedMember(Game game, string member, CancellationToken ct = default)
     {
         var envelope = await envelopes.Load(game.Id, knownState: null, ct);
-        var stored = GameEnvelopes<TConfiguration, TState, TView>.ToStoredState(envelope);
+        var stored = new StoredState<TState>(envelope.Engine.GameVersion, envelope.Game);
         var now = timeProvider.GetUtcNow();
         var membership = new GameMember
         {
@@ -618,7 +618,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         {
             if (!verified)
             {
-                GameEnvelopes<TConfiguration, TState, TView>.Invalidate(gameId);
+                envelopes.Invalidate(gameId);
                 LogMutationUnverified(logger, gameId, "join");
             }
         }
@@ -710,8 +710,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
             )
         );
         LogMemberRemoved(logger, gameId, member);
-        var advanced = GameEnvelopes<TConfiguration, TState, TView>.ApplyStep(
-            outcome.Envelope!,
+        var advanced = outcome.Envelope!.ApplyStep(
             outcome.Step!,
             choice: null,
             gameVersion: outcome.Committed!.Version
@@ -759,7 +758,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         try
         {
             var envelope = await envelopes.Load(connection.GameId, knownState, ct);
-            var previous = GameEnvelopes<TConfiguration, TState, TView>.ToStoredState(envelope);
+            var previous = new StoredState<TState>(envelope.Engine.GameVersion, envelope.Game);
             game.Members.Remove(target);
             db.GameMembers.Remove(target);
             var limits = rules.Configurator.MemberCountLimits;
@@ -827,7 +826,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         {
             if (!verified)
             {
-                GameEnvelopes<TConfiguration, TState, TView>.Invalidate(gameId);
+                envelopes.Invalidate(gameId);
                 LogMutationUnverified(logger, gameId, "removal");
             }
         }

@@ -1,10 +1,8 @@
 using System.Security.Cryptography;
 using System.Text.Json;
-using Microsoft.AspNetCore.SignalR;
 using Tablier.Contract;
 using Tablier.Engine.Execution.Contracts;
 using Tablier.Engine.History;
-using Tablier.Games;
 using Tablier.Games.Sessions;
 using Tablier.Games.State;
 
@@ -14,10 +12,10 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
     GameRules<TConfiguration, TState, TView> rules,
     IGameHistory<TState> history,
     GameMutationGate mutationGate,
-    IHubContext<GameHub, IGameClient> hub,
     GameSessions sessions,
-    GameEnvelopes<TConfiguration, TState, TView> envelopes,
-    ILogger logger
+    GameEnvelopeCoordinator<TConfiguration, TState, TView> envelopes,
+    MemberViewProjection<TState, TView> projection,
+    ILogger<GameGameplay<TConfiguration, TState, TView>> logger
 )
     where TState : ISchemaVersioned
 {
@@ -46,7 +44,7 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
             ct
         );
 
-    internal Task<T> RunIfAdmitted<T>(
+    public Task<T> RunIfAdmitted<T>(
         GameConnection connection,
         Func<Task<T>> operation,
         T refusal,
@@ -64,7 +62,7 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
             ct
         );
 
-    internal async Task Begin(Guid gameId, JsonElement configuration, string owner, CancellationToken ct = default)
+    public async Task Begin(Guid gameId, JsonElement configuration, string owner, CancellationToken ct = default)
     {
         var read = TryRead(configuration);
         if (read is null)
@@ -77,6 +75,32 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         var initial = rules.Configurator.InitializeGame(read, [owner], seed);
 
         await history.Begin(gameId, initial, ct);
+    }
+
+    public async Task AdvanceNonPlayerSteps(Guid gameId, GameEnvelope<TState> envelope, CancellationToken ct = default)
+    {
+        try
+        {
+            await AdvanceNonPlayerStepsCore(gameId, envelope, ct);
+        }
+        catch (Exception error)
+        {
+            envelopes.Invalidate(gameId);
+            LogAdvanceFailed(logger, gameId, envelope.Engine.GameVersion, error);
+            await envelopes.RequestReset(gameId);
+        }
+    }
+
+    public static TConfiguration? TryRead(JsonElement configuration)
+    {
+        try
+        {
+            return configuration.Deserialize<TConfiguration>();
+        }
+        catch (JsonException)
+        {
+            return default;
+        }
     }
 
     private async Task<MemberSnapshot?> GetSnapshotCore(
@@ -92,11 +116,9 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
             LogStateRefusedNotAMember(logger, gameId, member);
             return null;
         }
-        var view = envelopes.ProjectView(envelope.Game, member);
-        var engine = GameEnvelopes<TConfiguration, TState, TView>.ProjectEngineView(envelope.Engine);
-        var actions = envelopes.ComputeActionPatches(envelope.Game, member, view);
-        LogStateServed(logger, gameId, member, envelope.Engine.GameVersion, actions.Count);
-        return new MemberSnapshot(new MemberEnvelope(envelope.SyncId, envelope.Version, engine, view), actions);
+        var snapshot = projection.ProjectSnapshot(envelope, member);
+        LogStateServed(logger, gameId, member, envelope.Engine.GameVersion, snapshot.Actions.Count);
+        return snapshot;
     }
 
     private async Task<int> ExecuteCore(
@@ -108,72 +130,55 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
     )
     {
         var envelope = await envelopes.Load(gameId, knownState, ct);
-        var stored = GameEnvelopes<TConfiguration, TState, TView>.ToStoredState(envelope);
-
-        if (!IsOffered(stored.State, member, action))
+        if (!IsActionValid(envelope.Game, member, action))
         {
             LogActionRejectedNotOffered(logger, gameId, member, action);
             return IGameEngine.ActionRejected;
         }
 
-        var result = rules.Processor.Execute(stored.State, member, action);
-        StoredState<TState>? committed;
+        var result = rules.Processor.Execute(envelope.Game, member, action);
+        var choice = new PlayerChoice(member, action);
+        StoredState<TState> committed;
         try
         {
-            committed = await history.Append(gameId, stored, result, new PlayerChoice(member, action), ct);
+            var appended = await history.Append(
+                gameId,
+                new StoredState<TState>(envelope.Engine.GameVersion, envelope.Game),
+                result,
+                choice,
+                ct
+            );
+            if (appended is null)
+            {
+                LogAppendConflict(logger, gameId, envelope.Engine.GameVersion);
+                envelopes.Invalidate(gameId);
+                await envelopes.RequestReset(gameId);
+                return IGameEngine.ActionRejected;
+            }
+            committed = appended;
         }
         catch (Exception error)
         {
-            GameEnvelopes<TConfiguration, TState, TView>.Invalidate(gameId);
+            envelopes.Invalidate(gameId);
             LogAppendOutcomeUnknown(logger, gameId, member, error);
             throw;
-        }
-        if (committed is null)
-        {
-            LogAppendConflict(logger, gameId, stored.Version);
-            GameEnvelopes<TConfiguration, TState, TView>.Invalidate(gameId);
-            await RequestReset(gameId);
-            return IGameEngine.ActionRejected;
         }
 
         LogStepCommitted(logger, gameId, member, committed.Version);
         var next = await envelopes.SaveAndPublish(
             gameId,
             envelope,
-            GameEnvelopes<TConfiguration, TState, TView>.ApplyStep(
-                envelope,
-                result,
-                new PlayerChoice(member, action),
-                gameVersion: committed.Version
-            )
+            envelope.ApplyStep(result, choice, committed.Version)
         );
         await AdvanceNonPlayerSteps(gameId, next, CancellationToken.None);
         return committed.Version;
     }
 
-    private bool IsOffered(TState state, string member, string action) =>
+    private bool IsActionValid(TState state, string member, string action) =>
         rules.Processor.GetMembersActions(state).TryGetValue(member, out var offered) && offered.Contains(action);
 
     private bool HoldsActions(TState state) =>
         rules.Processor.GetMembersActions(state).Values.Any(actions => actions.Count > 0);
-
-    internal async Task AdvanceNonPlayerSteps(
-        Guid gameId,
-        GameEnvelope<TState> envelope,
-        CancellationToken ct = default
-    )
-    {
-        try
-        {
-            await AdvanceNonPlayerStepsCore(gameId, envelope, ct);
-        }
-        catch (Exception error)
-        {
-            GameEnvelopes<TConfiguration, TState, TView>.Invalidate(gameId);
-            LogAdvanceFailed(logger, gameId, envelope.Engine.GameVersion, error);
-            await RequestReset(gameId);
-        }
-    }
 
     private async Task AdvanceNonPlayerStepsCore(Guid gameId, GameEnvelope<TState> envelope, CancellationToken ct)
     {
@@ -183,7 +188,7 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
             var step = rules.Processor.Advance(current.Game);
             var next = await history.Append(
                 gameId,
-                GameEnvelopes<TConfiguration, TState, TView>.ToStoredState(current),
+                new StoredState<TState>(current.Engine.GameVersion, current.Game),
                 step,
                 choice: null,
                 ct
@@ -191,8 +196,8 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
             if (next is null)
             {
                 LogAdvanceConflict(logger, gameId, current.Engine.GameVersion);
-                GameEnvelopes<TConfiguration, TState, TView>.Invalidate(gameId);
-                await RequestReset(gameId);
+                envelopes.Invalidate(gameId);
+                await envelopes.RequestReset(gameId);
                 return;
             }
 
@@ -200,37 +205,8 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
             current = await envelopes.SaveAndPublish(
                 gameId,
                 current,
-                GameEnvelopes<TConfiguration, TState, TView>.ApplyStep(
-                    current,
-                    step,
-                    choice: null,
-                    gameVersion: next.Version
-                )
+                current.ApplyStep(step, choice: null, gameVersion: next.Version)
             );
-        }
-    }
-
-    private async Task RequestReset(Guid gameId)
-    {
-        try
-        {
-            await hub.Clients.Group(gameId.ToString()).ResetRequired();
-        }
-        catch (Exception error)
-        {
-            LogResetFailed(logger, gameId, error);
-        }
-    }
-
-    internal static TConfiguration? TryRead(JsonElement configuration)
-    {
-        try
-        {
-            return configuration.Deserialize<TConfiguration>();
-        }
-        catch (JsonException)
-        {
-            return default;
         }
     }
 
@@ -275,7 +251,4 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
 
     [LoggerMessage(LogLevel.Warning, "Automatic step after version {Version} failed for game {GameId}")]
     private static partial void LogAdvanceFailed(ILogger logger, Guid gameId, int version, Exception error);
-
-    [LoggerMessage(LogLevel.Warning, "Reset request failed for game {GameId}")]
-    private static partial void LogResetFailed(ILogger logger, Guid gameId, Exception error);
 }
