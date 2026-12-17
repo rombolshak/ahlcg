@@ -2,6 +2,7 @@ using System.Net;
 using System.Text.Json;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
+using Tablier.Engine.Execution.Contracts;
 using Tablier.Games;
 
 namespace Ahlcg.ApiService.IntegrationTests.Fixture;
@@ -47,6 +48,23 @@ internal static class HubTestSupport
     }
 
     public static Task<T> AwaitWithTimeout<T>(Task<T> task) => task.WaitAsync(TimeSpan.FromSeconds(15));
+
+    public static async Task<JsonElement> GetSnapshot(HubConnection connection)
+    {
+        var snapshot = await connection.InvokeAsync<JsonElement?>(nameof(GameHub.GetState), (object?)null);
+        Assert.NotNull(snapshot);
+        return snapshot.Value;
+    }
+
+    public static KnownState GetKnownState(JsonElement snapshot)
+    {
+        var envelope = snapshot.GetProperty("envelope");
+        return new KnownState(
+            envelope.GetProperty("syncId").GetGuid(),
+            envelope.GetProperty("version").GetInt32(),
+            envelope.GetProperty("engine").GetProperty("gameVersion").GetInt32()
+        );
+    }
 
     public static async Task<string> LoginAnonymously(AppFixtureBase fixture, HttpClient client)
     {

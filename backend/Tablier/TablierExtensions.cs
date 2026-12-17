@@ -1,6 +1,8 @@
 using System.Text.Json.Serialization;
 using AspNetCore.SignalR.OpenTelemetry;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Options;
 using Tablier.Auth;
 using Tablier.Contract;
 using Tablier.Data;
@@ -10,6 +12,7 @@ using Tablier.Engine.History;
 using Tablier.Engine.History.Cleanup;
 using Tablier.Games;
 using Tablier.Games.Sessions;
+using Tablier.Games.State;
 using Tablier.Telemetry;
 
 namespace Tablier;
@@ -41,6 +44,7 @@ public static class TablierExtensions
             .AddJsonProtocol(o => o.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
         builder.Services.AddSingleton<GameSessions>();
         builder.Services.AddSingleton<GameMutationGate>();
+        builder.Services.AddSingleton(typeof(IGameStateCache<>), typeof(GameStateCache<>));
         builder.Services.AddKeyedScoped(typeof(IGameHistory<>), "store", typeof(GameHistory<>));
         builder.Services.AddScoped(typeof(IGameHistory<>), typeof(MeteredGameHistory<>));
         builder.Services.AddSingleton<TablierMetrics>();
@@ -97,12 +101,19 @@ public static class TablierExtensions
                     )
                 );
             })
-            .AddScoped<GameEngine<TConfiguration, TState, TView>>()
-            .AddScoped<IGameEngine>(provider => new MeteredGameEngine(
-                provider.GetRequiredService<GameEngine<TConfiguration, TState, TView>>(),
-                provider.GetRequiredService<TablierMetrics>(),
-                provider.GetRequiredService<TimeProvider>()
-            ));
+            .AddScoped(provider =>
+            {
+                var rules = provider.GetRequiredService<GameRules<TConfiguration, TState, TView>>();
+                return new MemberViewProjection<TState, TView>(
+                    rules.Processor,
+                    rules.Projector,
+                    provider.GetRequiredService<IOptions<JsonHubProtocolOptions>>()
+                );
+            })
+            .AddScoped<GameEnvelopeCoordinator<TConfiguration, TState, TView>>()
+            .AddScoped<GameGameplay<TConfiguration, TState, TView>>()
+            .AddScoped<GameMembership<TConfiguration, TState, TView>>()
+            .AddScoped<IGameEngine, MeteredGameEngine<TConfiguration, TState, TView>>();
 
     public static WebApplication MapTablier(this WebApplication app)
     {

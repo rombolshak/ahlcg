@@ -4,13 +4,13 @@ using Tablier.Engine.History.Live;
 
 namespace Tablier.Tests.Engine.History.Live;
 
-public class HistorySummaryTests
+public class RewindSummaryTests
 {
     [Fact]
     public void Constructor_MutableCheckpointInput_CopiesAndProtectsOrdinalCheckpointValues()
     {
         var checkpoints = new Dictionary<string, int> { ["turn"] = 1, ["Turn"] = 2 };
-        var summary = new HistorySummary(3, 0, checkpoints, LastAction: null);
+        var summary = new RewindSummary(3, 0, checkpoints, LastAction: null);
 
         checkpoints["turn"] = 3;
         checkpoints.Clear();
@@ -25,18 +25,18 @@ public class HistorySummaryTests
     [Fact]
     public void Empty_CheckpointMutationAttempt_LeavesSharedSummaryEmpty()
     {
-        var checkpoints = Assert.IsType<IDictionary<string, int>>(HistorySummary.Empty.Checkpoints, exactMatch: false);
+        var checkpoints = Assert.IsType<IDictionary<string, int>>(RewindSummary.Empty.Checkpoints, exactMatch: false);
 
         Assert.Throws<NotSupportedException>(() => checkpoints["turn"] = 1);
 
-        Assert.Empty(HistorySummary.Empty.Checkpoints);
-        Assert.Empty(HistorySummary.Empty.ApplyStep(new StepResult<int>(1)).Checkpoints);
+        Assert.Empty(RewindSummary.Empty.Checkpoints);
+        Assert.Empty(RewindSummary.Empty.ApplyStep(new StepResult<int>(1)).Checkpoints);
     }
 
     [Fact]
     public void ApplyStep_DuplicateCheckpoint_ReplacesOnlyLatestTagWithoutMutatingPrevious()
     {
-        var previous = new HistorySummary(
+        var previous = new RewindSummary(
             3,
             0,
             new Dictionary<string, int> { ["turn"] = 1, ["phase"] = 2 },
@@ -55,7 +55,7 @@ public class HistorySummaryTests
     [Fact]
     public void ApplyStep_ActorlessTail_PreservesLatestActionAndUndoSource()
     {
-        var previous = new HistorySummary(1, 0, new Dictionary<string, int>(), LastAction: null);
+        var previous = new RewindSummary(1, 0, new Dictionary<string, int>(), LastAction: null);
 
         var summary = previous
             .ApplyStep(new StepResult<int>(2), new PlayerChoice("a", "move"))
@@ -70,7 +70,7 @@ public class HistorySummaryTests
     [InlineData(false, true)]
     public void ApplyStep_Barrier_ClearsEarlierCheckpointsAndAction(bool baseline, bool irreversible)
     {
-        var previous = new HistorySummary(
+        var previous = new RewindSummary(
             3,
             0,
             new Dictionary<string, int> { ["old"] = 1 },
@@ -90,7 +90,7 @@ public class HistorySummaryTests
     [Fact]
     public void ApplyRewind_NestedRepresentative_PreservesOriginalActionAndRebasesHeadTags()
     {
-        var destination = new HistorySummary(
+        var destination = new RewindSummary(
             2,
             0,
             new Dictionary<string, int> { ["turn"] = 2 },
@@ -112,13 +112,13 @@ public class HistorySummaryTests
     [Fact]
     public void ApplyRewind_BarrierDestination_RebasesBarrierAndOmitsUnreachableUndo()
     {
-        var destination = new HistorySummary(
+        var destination = new RewindSummary(
             2,
             2,
             new Dictionary<string, int> { ["turn"] = 2 },
             new HistoryAction(2, 2, "a", "move")
         );
-        var previous = new HistorySummary(5, 2, new Dictionary<string, int>(), LastAction: null);
+        var previous = new RewindSummary(5, 2, new Dictionary<string, int>(), LastAction: null);
 
         var summary = previous.ApplyRewind(destination).ApplyStep(new StepResult<int>(7));
 
@@ -130,7 +130,7 @@ public class HistorySummaryTests
     [Fact]
     public void GetTargets_CurrentHeadBehindBarrierAndLegacyUndo_OnlyOffersReachableCheckpoint()
     {
-        var summary = new HistorySummary(
+        var summary = new RewindSummary(
             8,
             4,
             new Dictionary<string, int>

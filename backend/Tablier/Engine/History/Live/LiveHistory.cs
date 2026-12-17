@@ -77,7 +77,7 @@ internal sealed record LiveHistory(bool IsValid, int BarrierVersion, IReadOnlyLi
         return Walk(head, barrier, steps);
     }
 
-    internal HistorySummary GetSummary(int version)
+    internal RewindSummary GetSummary(int version)
     {
         var checkpoints = new Dictionary<string, int>(StringComparer.Ordinal);
         HistoryAction? action = null;
@@ -88,7 +88,7 @@ internal sealed record LiveHistory(bool IsValid, int BarrierVersion, IReadOnlyLi
             if (action is null && step.Actor is not null && step.Action is not null)
                 action = new HistoryAction(step.Version, step.RestoredVersion ?? step.Version, step.Actor, step.Action);
         }
-        return new HistorySummary(version, BarrierVersion, checkpoints, action);
+        return new RewindSummary(version, BarrierVersion, checkpoints, action);
     }
 
     private static LiveHistory Walk(int head, int barrier, Dictionary<int, LiveStep> steps)
