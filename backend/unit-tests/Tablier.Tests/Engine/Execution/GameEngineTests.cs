@@ -12,6 +12,7 @@ using Tablier.Data;
 using Tablier.Engine;
 using Tablier.Engine.Execution;
 using Tablier.Engine.Execution.Contracts;
+using Tablier.Engine.Execution.Envelopes;
 using Tablier.Engine.History;
 using Tablier.Engine.History.Live;
 using Tablier.Games;
@@ -540,7 +541,8 @@ public class GameEngineTests
         run.History.Setup(h =>
                 h.Append(
                     GameId,
-                    It.IsAny<StoredState<TestState>>(),
+                    It.IsAny<int>(),
+                    It.IsAny<TestState>(),
                     It.IsAny<StepResult<TestState>>(),
                     It.IsAny<PlayerChoice?>(),
                     It.IsAny<CancellationToken>()
@@ -615,7 +617,8 @@ public class GameEngineTests
             h =>
                 h.Append(
                     It.IsAny<Guid>(),
-                    It.IsAny<StoredState<TestState>>(),
+                    It.IsAny<int>(),
+                    It.IsAny<TestState>(),
                     It.IsAny<StepResult<TestState>>(),
                     It.IsAny<PlayerChoice?>(),
                     It.IsAny<CancellationToken>()
@@ -662,7 +665,8 @@ public class GameEngineTests
         run.History.SetupSequence(h =>
                 h.Append(
                     GameId,
-                    It.IsAny<StoredState<TestState>>(),
+                    It.IsAny<int>(),
+                    It.IsAny<TestState>(),
                     It.IsAny<StepResult<TestState>>(),
                     It.IsAny<PlayerChoice?>(),
                     It.IsAny<CancellationToken>()
@@ -696,7 +700,8 @@ public class GameEngineTests
             h =>
                 h.Append(
                     GameId,
-                    It.IsAny<StoredState<TestState>>(),
+                    It.IsAny<int>(),
+                    It.IsAny<TestState>(),
                     It.IsAny<StepResult<TestState>>(),
                     It.IsAny<PlayerChoice?>(),
                     It.IsAny<CancellationToken>()
@@ -847,7 +852,7 @@ public class GameEngineTests
     }
 
     [Fact]
-    public async Task GetSnapshot_LegacyCapacityAboveMaximum_PreservesRowAndAllowsSupportedUpdate()
+    public async Task GetSnapshot_CapacityAboveRulesMaximum_RejectsInvalidPersistedCapacity()
     {
         var run = CreateRun(loads: [Open], appends: []);
         await run.AddGame(Member);
@@ -855,13 +860,11 @@ public class GameEngineTests
         game.IntendedPlayersCount = 500;
         await run.Db.SaveChangesAsync();
 
-        var snapshot = await run.Engine.GetSnapshot(Connection, knownState: null);
-
-        Assert.NotNull(snapshot);
-        Assert.Equal(128, snapshot.Envelope.Engine.Members.Count);
-        Assert.Equal(500, (await run.Db.Games.SingleAsync()).IntendedPlayersCount);
-        Assert.Null(await run.Engine.SetMemberCount(Connection, 2, Known));
-        Assert.Equal(2, (await run.Db.Games.SingleAsync()).IntendedPlayersCount);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => run.Engine.GetSnapshot(Connection, knownState: null));
+        run.Cache.Verify(
+            c => c.Write(GameId, It.IsAny<GameEnvelope<TestState>>(), It.IsAny<CancellationToken>()),
+            Times.Never
+        );
     }
 
     [Theory]
@@ -888,9 +891,8 @@ public class GameEngineTests
     [Fact]
     public async Task Execute_CancelledWaiter_DoesNotReleaseAnotherOperationGate()
     {
-        var mutationGate = new GameMutationGate();
-        var firstRun = CreateRun(loads: [Open], appends: [true], mutationGate);
-        var secondRun = CreateRun(loads: [Open], appends: [true], mutationGate);
+        var firstRun = CreateRun(loads: [Open], appends: [true]);
+        var secondRun = CreateRun(loads: [Open], appends: [true], firstRun);
         await firstRun.AddGame(Member);
         await secondRun.AddGame(Member);
         var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -1002,7 +1004,8 @@ public class GameEngineTests
             h =>
                 h.Append(
                     GameId,
-                    It.IsAny<StoredState<TestState>>(),
+                    It.IsAny<int>(),
+                    It.IsAny<TestState>(),
                     It.Is<StepResult<TestState>>(step => step.IsIrreversible),
                     choice: null,
                     It.IsAny<CancellationToken>()
@@ -1053,6 +1056,14 @@ public class GameEngineTests
 
         Assert.Same(firstGate, secondGate);
         Assert.NotSame(firstGate, independentGate);
+        Assert.Same(
+            firstScope.ServiceProvider.GetRequiredService<GameEnvelopeRecovery>(),
+            secondScope.ServiceProvider.GetRequiredService<GameEnvelopeRecovery>()
+        );
+        Assert.NotSame(
+            firstScope.ServiceProvider.GetRequiredService<GameEnvelopeRecovery>(),
+            independentScope.ServiceProvider.GetRequiredService<GameEnvelopeRecovery>()
+        );
         Assert.NotSame(
             firstScope.ServiceProvider.GetRequiredService<IGameEngine>(),
             secondScope.ServiceProvider.GetRequiredService<IGameEngine>()
@@ -1078,7 +1089,7 @@ public class GameEngineTests
         return builder.Services.BuildServiceProvider(new ServiceProviderOptions { ValidateScopes = true });
     }
 
-    private Run CreateRun(TestState[] loads, bool[] appends, GameMutationGate? mutationGate = null)
+    private Mock<IGameHistory<TestState>> CreateRunHistory(TestState[] loads, bool[] appends)
     {
         var history = CreateHistory();
         var reads = 0;
@@ -1091,7 +1102,8 @@ public class GameEngineTests
             .Setup(h =>
                 h.Append(
                     GameId,
-                    It.IsAny<StoredState<TestState>>(),
+                    It.IsAny<int>(),
+                    It.IsAny<TestState>(),
                     It.IsAny<StepResult<TestState>>(),
                     It.IsAny<PlayerChoice?>(),
                     It.IsAny<CancellationToken>()
@@ -1100,13 +1112,19 @@ public class GameEngineTests
             .ReturnsAsync(
                 (
                     Guid _,
-                    StoredState<TestState> previous,
+                    int previousVersion,
+                    TestState _,
                     StepResult<TestState> result,
                     PlayerChoice? _,
                     CancellationToken _
-                ) => outcomes.Dequeue() ? new StoredState<TestState>(previous.Version + 1, result.State) : null
+                ) => outcomes.Dequeue() ? new StoredState<TestState>(previousVersion + 1, result.State) : null
             );
+        return history;
+    }
 
+    private Run CreateRun(TestState[] loads, bool[] appends, Run? shared = null)
+    {
+        var history = CreateRunHistory(loads, appends);
         var client = new Mock<IGameClient>();
         var groups = new Mock<IGroupManager>();
         var hub = CreateHub(client, groups);
@@ -1119,18 +1137,34 @@ public class GameEngineTests
             .AddMetrics()
             .BuildServiceProvider()
             .GetRequiredService<IMeterFactory>();
-        var sessions = new GameSessions(meterFactory, NullLogger<GameSessions>.Instance);
+        var sessions = shared?.Sessions ?? new GameSessions(meterFactory, NullLogger<GameSessions>.Instance);
         sessions.Admit(Connection, () => { });
+        var mutationGate = shared?.Gate ?? new GameMutationGate(sessions, NullLogger<GameMutationGate>.Instance);
+        var recovery = shared?.Recovery ?? new GameEnvelopeRecovery();
         var engine = CreateEngine(
             history.Object,
             cache.Object,
-            mutationGate ?? new GameMutationGate(),
+            mutationGate,
             db,
             hub.Object,
             sessions,
+            recovery,
             meterFactory
         );
-        return new Run(engine, history, client, db, sessions, groups, failure, cache, GameId, hub);
+        return new Run(
+            engine,
+            history,
+            client,
+            db,
+            sessions,
+            groups,
+            failure,
+            cache,
+            GameId,
+            hub,
+            mutationGate,
+            recovery
+        );
     }
 
     private static IGameEngine CreateEngine(
@@ -1140,6 +1174,7 @@ public class GameEngineTests
         ApplicationDbContext db,
         IHubContext<GameHub, IGameClient> hub,
         GameSessions sessions,
+        GameEnvelopeRecovery recovery,
         IMeterFactory meterFactory
     )
     {
@@ -1158,13 +1193,13 @@ public class GameEngineTests
             hub,
             projection,
             sessions,
+            recovery,
             NullLogger<GameEnvelopeCoordinator<TestConfiguration, TestState, TestView>>.Instance
         );
         var gameplay = new GameGameplay<TestConfiguration, TestState, TestView>(
             gameRules,
             history,
             gate,
-            sessions,
             envelopes,
             projection,
             NullLogger<GameGameplay<TestConfiguration, TestState, TestView>>.Instance
@@ -1232,7 +1267,9 @@ public class GameEngineTests
         SaveFailure Failure,
         Mock<IGameStateCache<TestState>> Cache,
         Guid GameId,
-        Mock<IHubContext<GameHub, IGameClient>> Hub
+        Mock<IHubContext<GameHub, IGameClient>> Hub,
+        GameMutationGate Gate,
+        GameEnvelopeRecovery Recovery
     )
     {
         public async Task AddGame(params string[] members)

@@ -1,9 +1,30 @@
+using Tablier.Engine.Execution.Contracts;
+using Tablier.Games.Sessions;
+
 namespace Tablier.Engine.Execution;
 
-internal sealed class GameMutationGate
+internal sealed partial class GameMutationGate(GameSessions sessions, ILogger<GameMutationGate> logger)
 {
     private readonly Dictionary<Guid, MutationGate> _mutationGates = [];
     private readonly Lock _mutationGatesLock = new();
+
+    internal Task<T> RunIfAdmitted<T>(
+        GameConnection connection,
+        Func<Task<T>> operation,
+        T refusal,
+        CancellationToken ct = default
+    ) =>
+        Run(
+            connection.GameId,
+            async () =>
+            {
+                if (sessions.IsAdmitted(connection))
+                    return await operation();
+                LogCommandRefusedNotAdmitted(logger, connection.GameId, connection.UserId);
+                return refusal;
+            },
+            ct
+        );
 
     private sealed class MutationGate
     {
@@ -48,4 +69,7 @@ internal sealed class GameMutationGate
             }
         }
     }
+
+    [LoggerMessage(LogLevel.Warning, "Game {GameId} user {UserId}: NotAdmitted")]
+    private static partial void LogCommandRefusedNotAdmitted(ILogger logger, Guid gameId, string userId);
 }

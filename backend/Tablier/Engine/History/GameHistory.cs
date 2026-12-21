@@ -77,35 +77,36 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
 
     public async Task<StoredState<TState>?> Append(
         Guid gameId,
-        StoredState<TState> previous,
+        int previousVersion,
+        TState previousState,
         StepResult<TState> result,
         PlayerChoice? choice,
         CancellationToken ct = default
     )
     {
-        if (previous.Version < 0 || previous.Version == int.MaxValue)
+        if (previousVersion < 0 || previousVersion == int.MaxValue)
         {
-            LogAppendRefusedInvalidVersion(logger, gameId, previous.Version);
+            LogAppendRefusedInvalidVersion(logger, gameId, previousVersion);
             throw new ArgumentOutOfRangeException(
-                nameof(previous),
-                previous.Version,
+                nameof(previousVersion),
+                previousVersion,
                 "The previous version must be nonnegative and permit a positive increment."
             );
         }
         if (result.Checkpoints.Contains("undo", StringComparer.Ordinal))
         {
-            LogAppendRefusedReservedCheckpoint(logger, gameId, previous.Version);
+            LogAppendRefusedReservedCheckpoint(logger, gameId, previousVersion);
             throw new InvalidOperationException("Rules cannot append the reserved undo checkpoint.");
         }
 
         var writesSnapshot = result.Checkpoints.Count > 0 || result.IsBarrier;
         var appended = db.Database.CurrentTransaction is not null
-            ? await TryAppend(gameId, previous, result, choice, writesSnapshot, onWrite: null, ct)
-            : await AppendStandalone(gameId, previous, result, choice, writesSnapshot, ct);
+            ? await TryAppend(gameId, previousVersion, previousState, result, choice, writesSnapshot, onWrite: null, ct)
+            : await AppendStandalone(gameId, previousVersion, previousState, result, choice, writesSnapshot, ct);
         if (!appended)
             return null;
 
-        return new StoredState<TState>(previous.Version + 1, result.State);
+        return new StoredState<TState>(previousVersion + 1, result.State);
     }
 
     public async Task<int?> GetHead(Guid gameId, CancellationToken ct = default)
@@ -117,14 +118,15 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
 
     public async Task<bool> IsAppendCommitted(
         Guid gameId,
-        StoredState<TState> previous,
+        int previousVersion,
+        TState previousState,
         StepResult<TState> result,
         PlayerChoice? choice,
         CancellationToken ct = default
     )
     {
-        var committed = await MatchesAppend(gameId, previous, result, choice, ct);
-        LogAppendVerified(logger, gameId, previous.Version + 1, committed);
+        var committed = await MatchesAppend(gameId, previousVersion, previousState, result, choice, ct);
+        LogAppendVerified(logger, gameId, previousVersion + 1, committed);
         return committed;
     }
 
@@ -351,7 +353,8 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
 
     private async Task<bool> AppendStandalone(
         Guid gameId,
-        StoredState<TState> previous,
+        int previousVersion,
+        TState previousState,
         StepResult<TState> result,
         PlayerChoice? choice,
         bool writesSnapshot,
@@ -368,12 +371,28 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
                     (_, _, _) =>
                     {
                         attempted = false;
-                        return TryAppend(gameId, previous, result, choice, writesSnapshot, () => attempted = true, ct);
+                        return TryAppend(
+                            gameId,
+                            previousVersion,
+                            previousState,
+                            result,
+                            choice,
+                            writesSnapshot,
+                            () => attempted = true,
+                            ct
+                        );
                     },
                     async (_, _, _) =>
                         new ExecutionResult<bool>(
                             attempted
-                                && await IsAppendCommitted(gameId, previous, result, choice, CancellationToken.None),
+                                && await IsAppendCommitted(
+                                    gameId,
+                                    previousVersion,
+                                    previousState,
+                                    result,
+                                    choice,
+                                    CancellationToken.None
+                                ),
                             result: true
                         ),
                     CancellationToken.None
@@ -381,7 +400,17 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
         }
         catch
         {
-            if (!attempted || !await IsAppendCommitted(gameId, previous, result, choice, CancellationToken.None))
+            if (
+                !attempted
+                || !await IsAppendCommitted(
+                    gameId,
+                    previousVersion,
+                    previousState,
+                    result,
+                    choice,
+                    CancellationToken.None
+                )
+            )
                 throw;
             return true;
         }
@@ -389,30 +418,18 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
 
     private async Task<bool> MatchesAppend(
         Guid gameId,
-        StoredState<TState> previous,
+        int previousVersion,
+        TState previousState,
         StepResult<TState> result,
         PlayerChoice? choice,
         CancellationToken ct
     )
     {
-        var version = previous.Version + 1;
+        var version = previousVersion + 1;
         var step = await db
             .GameSteps.AsNoTracking()
             .SingleOrDefaultAsync(s => s.GameId == gameId && s.Version == version, ct);
-        if (
-            step is null
-            || step.RestoredVersion is not null
-            || step.Actor != choice?.Member
-            || step.Action != choice?.Action
-            || step.IsIrreversible != result.IsIrreversible
-            || step.IsBaseline != result.IsBaseline
-            || !step.Checkpoints.SequenceEqual(result.Checkpoints)
-        )
-            return false;
-        var expectedPatch = JsonSerializer.SerializeToNode(
-            SerializeToJson(previous.State).CreatePatch(SerializeToJson(result.State))
-        );
-        if (!JsonNode.DeepEquals(step.Patch.Deserialize<JsonNode>(), expectedPatch))
+        if (step is null || !MatchesStep(step, previousState, result, choice))
             return false;
         if (result.Checkpoints.Count == 0 && !result.IsBarrier)
             return true;
@@ -422,6 +439,29 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
         return snapshot is not null
             && snapshot.SchemaVersion == result.State.SchemaVersion
             && JsonNode.DeepEquals(snapshot.State.Deserialize<JsonNode>(), SerializeToJson(result.State));
+    }
+
+    private static bool MatchesStep(
+        GameStep step,
+        TState previousState,
+        StepResult<TState> result,
+        PlayerChoice? choice
+    )
+    {
+        if (
+            step.RestoredVersion is not null
+            || step.Actor != choice?.Member
+            || step.Action != choice?.Action
+            || step.IsIrreversible != result.IsIrreversible
+            || step.IsBaseline != result.IsBaseline
+            || !step.Checkpoints.SequenceEqual(result.Checkpoints)
+        )
+            return false;
+
+        var expectedPatch = JsonSerializer.SerializeToNode(
+            SerializeToJson(previousState).CreatePatch(SerializeToJson(result.State))
+        );
+        return JsonNode.DeepEquals(step.Patch.Deserialize<JsonNode>(), expectedPatch);
     }
 
     private async Task CheckRewind(Guid gameId, int expectedVersion, int targetVersion, CancellationToken ct = default)
@@ -495,7 +535,8 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
 
     private async Task<bool> TryAppend(
         Guid gameId,
-        StoredState<TState> previous,
+        int previousVersion,
+        TState previousState,
         StepResult<TState> result,
         PlayerChoice? choice,
         bool writesSnapshot,
@@ -503,23 +544,23 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
         CancellationToken ct = default
     )
     {
-        var version = previous.Version + 1;
+        var version = previousVersion + 1;
         var versions = await FindHistoryVersions(gameId, ct);
         var head = versions.Head;
         if (head is null || versions.Snapshot is null)
         {
-            LogAppendRefusedNotBegun(logger, gameId, previous.Version);
+            LogAppendRefusedNotBegun(logger, gameId, previousVersion);
             throw new InvalidOperationException("Appending requires initialized game history.");
         }
 
-        if (head != previous.Version)
+        if (head != previousVersion)
         {
-            LogAppendRefusedStale(logger, gameId, previous.Version, head.Value);
+            LogAppendRefusedStale(logger, gameId, previousVersion, head.Value);
             return false;
         }
 
         var previouslyTracked = GetTrackedEntities();
-        var patch = SerializeToJson(previous.State).CreatePatch(SerializeToJson(result.State));
+        var patch = SerializeToJson(previousState).CreatePatch(SerializeToJson(result.State));
         db.GameSteps.Add(
             new GameStep
             {
@@ -539,7 +580,7 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
         onWrite?.Invoke();
         if (!await TrySave(previouslyTracked, ct))
         {
-            LogAppendRefusedConcurrent(logger, gameId, previous.Version);
+            LogAppendRefusedConcurrent(logger, gameId, previousVersion);
             return false;
         }
 

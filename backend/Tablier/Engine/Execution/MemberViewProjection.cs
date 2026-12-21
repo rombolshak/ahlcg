@@ -27,22 +27,14 @@ internal sealed class MemberViewProjection<TState, TView>(
         );
     }
 
-    public JsonPatch CreateEnginePatch(GameEnvelope<TState> before, GameEnvelope<TState> after) =>
-        SerializeEngineView(before).CreatePatch(SerializeEngineView(after));
-
-    public EnvelopeDelta ProjectDelta(
-        GameEnvelope<TState> before,
-        GameEnvelope<TState> after,
-        string member,
-        JsonPatch enginePatch
-    )
+    public EnvelopeDelta ProjectDelta(GameEnvelope<TState> before, GameEnvelope<TState> after, string member)
     {
         var beforeView = ProjectGameView(before, member);
         var afterView = ProjectGameView(after, member);
         return new EnvelopeDelta(
             after.SyncId,
             after.Version,
-            enginePatch,
+            SerializeEngineView(before).CreatePatch(SerializeEngineView(after)),
             beforeView.CreatePatch(afterView),
             before.Engine.GameVersion == after.Engine.GameVersion
                 ? null

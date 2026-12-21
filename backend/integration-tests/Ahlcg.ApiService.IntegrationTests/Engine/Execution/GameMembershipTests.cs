@@ -2,6 +2,7 @@ using System.Data.Common;
 using System.Diagnostics.Metrics;
 using System.Text.Json;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
+using Ahlcg.ApiService.IntegrationTests.Games.State;
 using Ahlcg.Rules.Fixture;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
@@ -15,6 +16,7 @@ using Tablier.Data;
 using Tablier.Engine;
 using Tablier.Engine.Execution;
 using Tablier.Engine.Execution.Contracts;
+using Tablier.Engine.Execution.Envelopes;
 using Tablier.Engine.History;
 using Tablier.Games;
 using Tablier.Games.Sessions;
@@ -220,7 +222,9 @@ public class GameMembershipTests(AppFixture fixture)
     public async Task GetMemberState_IncompleteCachedValue_RebuildsFromHistory()
     {
         await using var run = await StartGame();
-        await run.Redis.GetDatabase().StringSetAsync(GameStateCache<FixtureState>.GetKey(run.GameId), "{}");
+        Assert.NotNull(await run.GetSnapshot(run.Connection));
+        var key = await GameStateCacheTests.FindCacheKey(run.Redis, run.GameId);
+        await run.Redis.GetDatabase().StringSetAsync(key, "{}");
 
         Assert.NotNull(await run.GetSnapshot(run.Connection));
 
@@ -501,7 +505,11 @@ public class GameMembershipTests(AppFixture fixture)
         var groups = new RecordingGroups(hub.Groups);
         var clients = new RecordingClients(hub.Clients);
         var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
-        var cache = new FailingCache(new GameStateCache<FixtureState>(redis), db, clients);
+        var cache = new FailingCache(
+            new GameStateCache<FixtureState>(redis, Options.Create(new GameStateCacheOptions())),
+            db,
+            clients
+        );
         var engine = CreateEngine(
             db,
             cache,
@@ -553,7 +561,7 @@ public class GameMembershipTests(AppFixture fixture)
     {
         var rules = CreateRules();
         var history = new GameHistory<FixtureState>(db, NullLogger<GameHistory<FixtureState>>.Instance);
-        var gate = new GameMutationGate();
+        var gate = new GameMutationGate(sessions, NullLogger<GameMutationGate>.Instance);
         var projection = new MemberViewProjection<FixtureState, FixtureView>(
             rules.Processor,
             rules.Projector,
@@ -567,13 +575,13 @@ public class GameMembershipTests(AppFixture fixture)
             hub,
             projection,
             sessions,
+            new GameEnvelopeRecovery(),
             NullLogger<GameEnvelopeCoordinator<FixtureConfiguration, FixtureState, FixtureView>>.Instance
         );
         var gameplay = new GameGameplay<FixtureConfiguration, FixtureState, FixtureView>(
             rules,
             history,
             gate,
-            sessions,
             envelopes,
             projection,
             NullLogger<GameGameplay<FixtureConfiguration, FixtureState, FixtureView>>.Instance

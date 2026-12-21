@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
 using Ahlcg.Rules.Fixture;
+using Microsoft.Extensions.Options;
 using StackExchange.Redis;
 using Tablier.Engine.History.Live;
 using Tablier.Games.State;
@@ -14,7 +15,7 @@ public class GameStateCacheTests(AppFixture fixture)
     public async Task Read_WriteAndEviction_RoundTripsTheCompleteEnvelope()
     {
         await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
-        var cache = new GameStateCache<TestState>(redis);
+        var cache = new GameStateCache<TestState>(redis, Options.Create(new GameStateCacheOptions()));
         var gameId = Guid.NewGuid();
         var summary = new RewindSummary(
             3,
@@ -56,7 +57,7 @@ public class GameStateCacheTests(AppFixture fixture)
     public async Task Read_MissingRequiredGameProperty_RejectsCachedValue()
     {
         await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
-        var cache = new GameStateCache<TestState>(redis);
+        var cache = new GameStateCache<TestState>(redis, Options.Create(new GameStateCacheOptions()));
         var gameId = Guid.NewGuid();
         var state = new GameEnvelope<TestState>(
             Guid.CreateVersion7(),
@@ -66,7 +67,7 @@ public class GameStateCacheTests(AppFixture fixture)
         );
         await cache.Write(gameId, state);
         var database = redis.GetDatabase();
-        var key = GameStateCache<TestState>.GetKey(gameId);
+        var key = await FindCacheKey(redis, gameId);
         var json = (string)(await database.StringGetAsync(key))!;
         await database.StringSetAsync(key, json.Replace("\"Value\":42", "\"Other\":42", StringComparison.Ordinal));
 
@@ -78,7 +79,7 @@ public class GameStateCacheTests(AppFixture fixture)
     public async Task Read_MissingNestedRulesProperty_RejectsCachedValue()
     {
         await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
-        var cache = new GameStateCache<FixtureState>(redis);
+        var cache = new GameStateCache<FixtureState>(redis, Options.Create(new GameStateCacheOptions()));
         var gameId = Guid.NewGuid();
         var state = new GameEnvelope<FixtureState>(
             Guid.CreateVersion7(),
@@ -88,7 +89,7 @@ public class GameStateCacheTests(AppFixture fixture)
         );
         await cache.Write(gameId, state);
         var database = redis.GetDatabase();
-        var key = GameStateCache<FixtureState>.GetKey(gameId);
+        var key = await FindCacheKey(redis, gameId);
         var json = (string)(await database.StringGetAsync(key))!;
         var node = System.Text.Json.Nodes.JsonNode.Parse(json)!;
         Assert.True(node["Game"]!["Random"]!.AsObject().Remove("S0"));
@@ -102,7 +103,7 @@ public class GameStateCacheTests(AppFixture fixture)
     public async Task Read_NullNonNullableRulesProperty_RejectsCachedValue()
     {
         await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
-        var cache = new GameStateCache<FixtureState>(redis);
+        var cache = new GameStateCache<FixtureState>(redis, Options.Create(new GameStateCacheOptions()));
         var gameId = Guid.NewGuid();
         var state = new GameEnvelope<FixtureState>(
             Guid.CreateVersion7(),
@@ -116,13 +117,47 @@ public class GameStateCacheTests(AppFixture fixture)
         Assert.Null(valid.Engine.InviteCode);
         Assert.Null(valid.Game.Revealed);
         var database = redis.GetDatabase();
-        var key = GameStateCache<FixtureState>.GetKey(gameId);
+        var key = await FindCacheKey(redis, gameId);
         var json = (string)(await database.StringGetAsync(key))!;
         var node = System.Text.Json.Nodes.JsonNode.Parse(json)!;
         node["Game"]!["Secrets"] = null;
         await database.StringSetAsync(key, node.ToJsonString());
 
         await Assert.ThrowsAsync<JsonException>(() => cache.Read(gameId));
+        await cache.Remove(gameId);
+    }
+
+    internal static async Task<RedisKey> FindCacheKey(IConnectionMultiplexer redis, Guid gameId)
+    {
+        var server = redis.GetServer(redis.GetEndPoints()[0]);
+        var keys = new List<RedisKey>();
+        await foreach (var key in server.KeysAsync(pattern: $"game-state:*:{gameId}"))
+            keys.Add(key);
+        return Assert.Single(keys);
+    }
+
+    [Fact]
+    public async Task Write_ConfiguredExpiration_UsesConfiguredLifetime()
+    {
+        await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
+        var cache = new GameStateCache<TestState>(
+            redis,
+            Options.Create(new GameStateCacheOptions { Expiration = TimeSpan.FromMinutes(5) })
+        );
+        var gameId = Guid.NewGuid();
+        await cache.Write(
+            gameId,
+            new GameEnvelope<TestState>(
+                Guid.CreateVersion7(),
+                0,
+                new EngineState(0, InviteCode: null, [], RewindSummary.Empty),
+                new TestState(42)
+            )
+        );
+        var key = await FindCacheKey(redis, gameId);
+        var remaining = await redis.GetDatabase().KeyTimeToLiveAsync(key);
+        Assert.NotNull(remaining);
+        Assert.InRange(remaining.Value, TimeSpan.FromMinutes(4), TimeSpan.FromMinutes(5));
         await cache.Remove(gameId);
     }
 

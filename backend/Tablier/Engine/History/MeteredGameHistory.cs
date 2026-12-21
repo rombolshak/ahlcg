@@ -16,11 +16,17 @@ internal sealed class MeteredGameHistory<TState>(
 
     public Task<StoredState<TState>?> Append(
         Guid gameId,
-        StoredState<TState> previous,
+        int previousVersion,
+        TState previousState,
         StepResult<TState> result,
         PlayerChoice? choice,
         CancellationToken ct = default
-    ) => MeasureAsync("append", () => inner.Append(gameId, previous, result, choice, ct), OkOr(OutcomeRefused));
+    ) =>
+        MeasureAsync(
+            "append",
+            () => inner.Append(gameId, previousVersion, previousState, result, choice, ct),
+            OkOr(OutcomeRefused)
+        );
 
     public Task<StoredState<TState>?> LoadCurrent(Guid gameId, CancellationToken ct = default) =>
         MeasureAsync("load_current", () => inner.LoadCurrent(gameId, ct), OkOr(OutcomeMissing));
@@ -30,14 +36,15 @@ internal sealed class MeteredGameHistory<TState>(
 
     public Task<bool> IsAppendCommitted(
         Guid gameId,
-        StoredState<TState> previous,
+        int previousVersion,
+        TState previousState,
         StepResult<TState> result,
         PlayerChoice? choice,
         CancellationToken ct = default
     ) =>
         MeasureAsync(
             "verify_append",
-            () => inner.IsAppendCommitted(gameId, previous, result, choice, ct),
+            () => inner.IsAppendCommitted(gameId, previousVersion, previousState, result, choice, ct),
             _ => OutcomeOk
         );
 

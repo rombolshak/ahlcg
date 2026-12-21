@@ -1,9 +1,10 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Security.Cryptography;
 using System.Text.Json;
 using Tablier.Contract;
 using Tablier.Engine.Execution.Contracts;
+using Tablier.Engine.Execution.Envelopes;
 using Tablier.Engine.History;
-using Tablier.Games.Sessions;
 using Tablier.Games.State;
 
 namespace Tablier.Engine.Execution;
@@ -12,7 +13,6 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
     GameRules<TConfiguration, TState, TView> rules,
     IGameHistory<TState> history,
     GameMutationGate mutationGate,
-    GameSessions sessions,
     GameEnvelopeCoordinator<TConfiguration, TState, TView> envelopes,
     MemberViewProjection<TState, TView> projection,
     ILogger<GameGameplay<TConfiguration, TState, TView>> logger
@@ -24,7 +24,7 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         KnownState? knownState,
         CancellationToken ct = default
     ) =>
-        RunIfAdmitted(
+        mutationGate.RunIfAdmitted(
             connection,
             () => GetSnapshotCore(connection.GameId, connection.UserId, knownState, ct),
             refusal: null,
@@ -37,35 +37,16 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         KnownState knownState,
         CancellationToken ct = default
     ) =>
-        RunIfAdmitted(
+        mutationGate.RunIfAdmitted(
             connection,
             () => ExecuteCore(connection.GameId, connection.UserId, action, knownState, ct),
             refusal: IGameEngine.ActionRejected,
             ct
         );
 
-    public Task<T> RunIfAdmitted<T>(
-        GameConnection connection,
-        Func<Task<T>> operation,
-        T refusal,
-        CancellationToken ct = default
-    ) =>
-        mutationGate.Run(
-            connection.GameId,
-            async () =>
-            {
-                if (sessions.IsAdmitted(connection))
-                    return await operation();
-                LogCommandRefusedNotAdmitted(logger, connection.GameId, connection.UserId);
-                return refusal;
-            },
-            ct
-        );
-
     public async Task Begin(Guid gameId, JsonElement configuration, string owner, CancellationToken ct = default)
     {
-        var read = TryRead(configuration);
-        if (read is null)
+        if (!TryRead(configuration, out var read))
         {
             LogBeginRefusedUnreadableConfiguration(logger, gameId);
             throw new ArgumentException("Configuration is not readable.", nameof(configuration));
@@ -77,7 +58,11 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         await history.Begin(gameId, initial, ct);
     }
 
-    public async Task AdvanceNonPlayerSteps(Guid gameId, GameEnvelope<TState> envelope, CancellationToken ct = default)
+    internal async Task AdvanceNonPlayerSteps(
+        Guid gameId,
+        GameEnvelope<TState> envelope,
+        CancellationToken ct = default
+    )
     {
         try
         {
@@ -91,15 +76,17 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         }
     }
 
-    public static TConfiguration? TryRead(JsonElement configuration)
+    internal static bool TryRead(JsonElement configuration, [NotNullWhen(true)] out TConfiguration? value)
     {
         try
         {
-            return configuration.Deserialize<TConfiguration>();
+            value = configuration.Deserialize<TConfiguration>();
+            return value is not null;
         }
         catch (JsonException)
         {
-            return default;
+            value = default;
+            return false;
         }
     }
 
@@ -138,40 +125,11 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
 
         var result = rules.Processor.Execute(envelope.Game, member, action);
         var choice = new PlayerChoice(member, action);
-        StoredState<TState> committed;
-        try
-        {
-            var appended = await history.Append(
-                gameId,
-                new StoredState<TState>(envelope.Engine.GameVersion, envelope.Game),
-                result,
-                choice,
-                ct
-            );
-            if (appended is null)
-            {
-                LogAppendConflict(logger, gameId, envelope.Engine.GameVersion);
-                envelopes.Invalidate(gameId);
-                await envelopes.RequestReset(gameId);
-                return IGameEngine.ActionRejected;
-            }
-            committed = appended;
-        }
-        catch (Exception error)
-        {
-            envelopes.Invalidate(gameId);
-            LogAppendOutcomeUnknown(logger, gameId, member, error);
-            throw;
-        }
-
-        LogStepCommitted(logger, gameId, member, committed.Version);
-        var next = await envelopes.SaveAndPublish(
-            gameId,
-            envelope,
-            envelope.ApplyStep(result, choice, committed.Version)
-        );
+        var next = await AppendAndPublish(gameId, envelope, result, choice, ct);
+        if (next is null)
+            return IGameEngine.ActionRejected;
         await AdvanceNonPlayerSteps(gameId, next, CancellationToken.None);
-        return committed.Version;
+        return next.Engine.GameVersion;
     }
 
     private bool IsActionValid(TState state, string member, string action) =>
@@ -186,32 +144,50 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         while (!HoldsActions(current.Game))
         {
             var step = rules.Processor.Advance(current.Game);
-            var next = await history.Append(
-                gameId,
-                new StoredState<TState>(current.Engine.GameVersion, current.Game),
-                step,
-                choice: null,
-                ct
-            );
+            var next = await AppendAndPublish(gameId, current, step, choice: null, ct);
             if (next is null)
-            {
-                LogAdvanceConflict(logger, gameId, current.Engine.GameVersion);
-                envelopes.Invalidate(gameId);
-                await envelopes.RequestReset(gameId);
                 return;
-            }
-
-            LogAdvanced(logger, gameId, next.Version);
-            current = await envelopes.SaveAndPublish(
-                gameId,
-                current,
-                current.ApplyStep(step, choice: null, gameVersion: next.Version)
-            );
+            current = next;
         }
     }
 
-    [LoggerMessage(LogLevel.Warning, "Game {GameId} user {UserId}: NotAdmitted")]
-    private static partial void LogCommandRefusedNotAdmitted(ILogger logger, Guid gameId, string userId);
+    private async Task<GameEnvelope<TState>?> AppendAndPublish(
+        Guid gameId,
+        GameEnvelope<TState> envelope,
+        StepResult<TState> step,
+        PlayerChoice? choice,
+        CancellationToken ct
+    )
+    {
+        StoredState<TState>? committed;
+        try
+        {
+            committed = await history.Append(gameId, envelope.Engine.GameVersion, envelope.Game, step, choice, ct);
+        }
+        catch (Exception error) when (choice is not null)
+        {
+            envelopes.Invalidate(gameId);
+            LogAppendOutcomeUnknown(logger, gameId, choice.Value.Member, error);
+            throw;
+        }
+
+        if (committed is null)
+        {
+            if (choice is null)
+                LogAdvanceConflict(logger, gameId, envelope.Engine.GameVersion);
+            else
+                LogAppendConflict(logger, gameId, envelope.Engine.GameVersion);
+            envelopes.Invalidate(gameId);
+            await envelopes.RequestReset(gameId);
+            return null;
+        }
+
+        if (choice is null)
+            LogAdvanced(logger, gameId, committed.Version);
+        else
+            LogStepCommitted(logger, gameId, choice.Value.Member, committed.Version);
+        return await envelopes.SaveAndPublish(gameId, envelope, envelope.ApplyStep(step, choice, committed.Version));
+    }
 
     [LoggerMessage(LogLevel.Information, "Begin refused for game {GameId}: configuration is not readable")]
     private static partial void LogBeginRefusedUnreadableConfiguration(ILogger logger, Guid gameId);

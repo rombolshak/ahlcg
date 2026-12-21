@@ -8,6 +8,7 @@ using Tablier.Contract;
 using Tablier.Data;
 using Tablier.Engine;
 using Tablier.Engine.Execution;
+using Tablier.Engine.Execution.Envelopes;
 using Tablier.Engine.History;
 using Tablier.Engine.History.Cleanup;
 using Tablier.Games;
@@ -44,6 +45,12 @@ public static class TablierExtensions
             .AddJsonProtocol(o => o.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
         builder.Services.AddSingleton<GameSessions>();
         builder.Services.AddSingleton<GameMutationGate>();
+        builder.Services.AddSingleton<GameEnvelopeRecovery>();
+        builder
+            .Services.AddOptions<GameStateCacheOptions>()
+            .BindConfiguration(GameStateCacheOptions.SectionName)
+            .Validate(o => o.Expiration > TimeSpan.Zero)
+            .ValidateOnStart();
         builder.Services.AddSingleton(typeof(IGameStateCache<>), typeof(GameStateCache<>));
         builder.Services.AddKeyedScoped(typeof(IGameHistory<>), "store", typeof(GameHistory<>));
         builder.Services.AddScoped(typeof(IGameHistory<>), typeof(MeteredGameHistory<>));

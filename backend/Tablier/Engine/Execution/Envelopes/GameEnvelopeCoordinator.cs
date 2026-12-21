@@ -1,4 +1,3 @@
-using System.Collections.Concurrent;
 using Microsoft.AspNetCore.SignalR;
 using Microsoft.EntityFrameworkCore;
 using Tablier.Contract;
@@ -9,7 +8,7 @@ using Tablier.Games;
 using Tablier.Games.Sessions;
 using Tablier.Games.State;
 
-namespace Tablier.Engine.Execution;
+namespace Tablier.Engine.Execution.Envelopes;
 
 internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TView>(
     GameRules<TConfiguration, TState, TView> rules,
@@ -19,13 +18,12 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
     IHubContext<GameHub, IGameClient> hub,
     MemberViewProjection<TState, TView> projection,
     GameSessions sessions,
+    GameEnvelopeRecovery recovery,
     ILogger<GameEnvelopeCoordinator<TConfiguration, TState, TView>> logger
 )
     where TState : ISchemaVersioned
 {
     private const int MaxAttempts = 3;
-    private static readonly ConcurrentDictionary<Guid, byte> InvalidEnvelopes = new();
-    private static readonly ConcurrentDictionary<Guid, Guid> PendingRebuilds = new();
 
     public async Task<GameEnvelope<TState>> Load(Guid gameId, KnownState? knownState, CancellationToken ct)
     {
@@ -33,7 +31,7 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
         var reason = "miss";
         try
         {
-            if (!InvalidEnvelopes.ContainsKey(gameId))
+            if (!recovery.IsInvalid(gameId))
                 envelope = await cache.Read(gameId, ct);
             else
                 reason = "invalidated";
@@ -55,73 +53,16 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
             )
                 return envelope;
 
-            InvalidEnvelopes[gameId] = 0;
+            recovery.Invalidate(gameId);
             reason = "stale_hint";
         }
 
         return await RebuildEnvelope(gameId, await ReadCapacity(gameId, ct), reason, ct);
     }
 
-    public GameEnvelope<TState> ApplyRoster(GameEnvelope<TState> envelope, Game game)
-    {
-        return ApplyRoster(
-            envelope,
-            game.Id,
-            game.IntendedPlayersCount,
-            game.Members.OrderBy(member => member.JoinedAt)
-                .ThenBy(member => member.UserId)
-                .Select(member => member.UserId)
-        );
-    }
-
-    public GameEnvelope<TState> ApplyRoster(
-        GameEnvelope<TState> envelope,
-        Guid gameId,
-        int capacity,
-        IEnumerable<string> members
-    )
-    {
-        var session = sessions.Find(gameId);
-        var roster = members.ToList();
-        var effectiveCapacity = GetEffectiveCapacity(gameId, capacity, roster.Count);
-        var slots = roster
-            .Select(member => new MemberSlot(member, session?.Connections.ContainsKey(member) ?? false))
-            .Concat(Enumerable.Repeat(new MemberSlot(UserId: null, IsOnline: false), effectiveCapacity - roster.Count))
-            .ToList();
-        return envelope with { Engine = envelope.Engine with { InviteCode = session?.InviteCode, Members = slots } };
-    }
-
-    public int GetEffectiveCapacity(Guid gameId, int capacity, int memberCount)
-    {
-        var limits = rules.Configurator.MemberCountLimits;
-        if (memberCount > limits.Maximum)
-        {
-            LogCapacityResolution(logger, gameId, "roster_above_maximum");
-            throw new InvalidOperationException("The game has more members than its rules permit.");
-        }
-        var effectiveCapacity = Math.Max(memberCount, Math.Clamp(capacity, limits.Minimum, limits.Maximum));
-        if (effectiveCapacity != capacity)
-            LogCapacityResolution(logger, gameId, "legacy_capacity_adjusted");
-        return effectiveCapacity;
-    }
-
-    public GameEnvelope<TState> ApplySession(GameEnvelope<TState> envelope, Guid gameId)
-    {
-        var session = sessions.Find(gameId);
-        var members = envelope
-            .Engine.Members.Select(slot =>
-                slot with
-                {
-                    IsOnline = slot.UserId is not null && (session?.Connections.ContainsKey(slot.UserId) ?? false),
-                }
-            )
-            .ToList();
-        return envelope with { Engine = envelope.Engine with { InviteCode = session?.InviteCode, Members = members } };
-    }
-
     public void Invalidate(Guid gameId)
     {
-        InvalidEnvelopes[gameId] = 0;
+        recovery.Invalidate(gameId);
         LogEnvelopeInvalidated(logger, gameId);
     }
 
@@ -146,15 +87,14 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
     {
         var stamped = after with { Version = before.Version + 1 };
         if (
-            await WriteEnvelope(gameId, stamped)
-            && PendingRebuilds.TryGetValue(gameId, out var generation)
+            await TryWriteEnvelope(gameId, stamped)
+            && recovery.TryGetPendingRebuild(gameId, out var generation)
             && generation == stamped.SyncId
         )
-            ClearInvalidation(gameId);
+            recovery.Clear(gameId);
         try
         {
             var previousMembers = rules.Processor.GetMembers(before.Game);
-            var enginePatch = projection.CreateEnginePatch(before, stamped);
             foreach (var member in rules.Processor.GetMembers(stamped.Game))
             {
                 try
@@ -165,7 +105,7 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
                         await client.ResetRequired();
                         continue;
                     }
-                    await client.EnvelopeChanged(projection.ProjectDelta(before, stamped, member, enginePatch));
+                    await client.EnvelopeChanged(projection.ProjectDelta(before, stamped, member));
                 }
                 catch (Exception error)
                 {
@@ -189,7 +129,7 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
     {
         for (var attempt = 0; attempt < MaxAttempts; attempt++)
         {
-            var envelope = await TryRebuildEnvelope(gameId, capacity, ct);
+            var envelope = await RebuildIfCurrent(gameId, capacity, ct);
             if (envelope is not null)
             {
                 LogEnvelopeRebuilt(logger, gameId, envelope.Engine.GameVersion, reason);
@@ -207,7 +147,7 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
             .Select(g => (int?)g.IntendedPlayersCount)
             .SingleOrDefaultAsync(ct);
 
-    private async Task<GameEnvelope<TState>?> TryRebuildEnvelope(Guid gameId, int? capacity, CancellationToken ct)
+    private async Task<GameEnvelope<TState>?> RebuildIfCurrent(Guid gameId, int? capacity, CancellationToken ct)
     {
         var stored = await LoadRequiredHistory(gameId, ct);
         var summary = await history.GetRewindSummary(gameId, stored.Version, ct);
@@ -222,31 +162,35 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
             return null;
         if (summary.GameVersion != stored.Version)
             throw new InvalidOperationException("The history summary does not match the stored state.");
-        if (capacity is null)
-            throw new InvalidOperationException("The game capacity is inconsistent with its members.");
-        var effectiveCapacity = GetEffectiveCapacity(gameId, capacity.Value, members.Count);
-        var session = sessions.SyncInviteCode(gameId, members.Count, effectiveCapacity);
-        var slots = members
-            .Select(member => new MemberSlot(member, session?.Connections.ContainsKey(member) ?? false))
-            .Concat(Enumerable.Repeat(new MemberSlot(UserId: null, IsOnline: false), effectiveCapacity - members.Count))
-            .ToList();
+        var limits = rules.Configurator.MemberCountLimits;
+        if (
+            capacity is null
+            || capacity.Value < limits.Minimum
+            || capacity.Value > limits.Maximum
+            || members.Count > capacity.Value
+        )
+        {
+            LogCapacityResolution(logger, gameId, "invalid_capacity");
+            throw new InvalidOperationException("The game capacity is inconsistent with its rules or members.");
+        }
+        var session = sessions.SyncInviteCode(gameId, members.Count, capacity.Value);
         var envelope = new GameEnvelope<TState>(
             Guid.CreateVersion7(),
             0,
-            new EngineState(stored.Version, session?.InviteCode, slots, summary),
+            new EngineState(stored.Version, InviteCode: null, [], summary),
             stored.State
-        );
+        ).ApplyRoster(capacity.Value, members, session: session);
         if (db.Database.CurrentTransaction is null)
         {
-            if (await WriteEnvelope(gameId, envelope))
-                ClearInvalidation(gameId);
+            if (await TryWriteEnvelope(gameId, envelope))
+                recovery.Clear(gameId);
         }
-        else if (InvalidEnvelopes.ContainsKey(gameId))
-            PendingRebuilds[gameId] = envelope.SyncId;
+        else if (recovery.IsInvalid(gameId))
+            recovery.SetPendingRebuild(gameId, envelope.SyncId);
         return envelope;
     }
 
-    private async Task<bool> WriteEnvelope(Guid gameId, GameEnvelope<TState> envelope)
+    private async Task<bool> TryWriteEnvelope(Guid gameId, GameEnvelope<TState> envelope)
     {
         try
         {
@@ -263,16 +207,10 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
             catch (Exception removeError)
             {
                 LogCacheFailure(logger, gameId, "remove", removeError);
-                InvalidEnvelopes[gameId] = 0;
+                recovery.Invalidate(gameId);
             }
             return false;
         }
-    }
-
-    private static void ClearInvalidation(Guid gameId)
-    {
-        InvalidEnvelopes.TryRemove(gameId, out _);
-        PendingRebuilds.TryRemove(gameId, out _);
     }
 
     private async Task<StoredState<TState>> LoadRequiredHistory(Guid gameId, CancellationToken ct)

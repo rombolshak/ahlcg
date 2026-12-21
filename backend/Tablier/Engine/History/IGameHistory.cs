@@ -11,7 +11,8 @@ internal interface IGameHistory<TState>
     /// <summary>Returns null only for a stale or concurrently committed append; the caller may reload and retry.</summary>
     Task<StoredState<TState>?> Append(
         Guid gameId,
-        StoredState<TState> previous,
+        int previousVersion,
+        TState previousState,
         StepResult<TState> result,
         PlayerChoice? choice,
         CancellationToken ct = default
@@ -24,7 +25,8 @@ internal interface IGameHistory<TState>
 
     Task<bool> IsAppendCommitted(
         Guid gameId,
-        StoredState<TState> previous,
+        int previousVersion,
+        TState previousState,
         StepResult<TState> result,
         PlayerChoice? choice,
         CancellationToken ct = default

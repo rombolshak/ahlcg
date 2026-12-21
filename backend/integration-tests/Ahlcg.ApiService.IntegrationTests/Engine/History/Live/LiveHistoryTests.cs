@@ -333,7 +333,8 @@ public class LiveHistoryTests(AppFixture fixture)
                 ? TryRewind(second, run.GameId, 3, 2)
                 : second.Append(
                     run.GameId,
-                    run.Head,
+                    run.Head.Version,
+                    run.Head.State,
                     new StepResult<TestState>(CreateState(4)),
                     choice: null,
                     CancellationToken.None

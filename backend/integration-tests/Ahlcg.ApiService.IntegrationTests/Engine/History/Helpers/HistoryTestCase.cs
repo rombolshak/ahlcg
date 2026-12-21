@@ -20,7 +20,9 @@ internal sealed class HistoryTestCase<TState>(
     public StoredState<TState> Head { get; private set; } = head;
 
     public async Task Append(StepResult<TState> step, PlayerChoice? choice = null, CancellationToken ct = default) =>
-        Head = Assert.IsType<StoredState<TState>>(await History.Append(GameId, Head, step, choice, ct));
+        Head = Assert.IsType<StoredState<TState>>(
+            await History.Append(GameId, Head.Version, Head.State, step, choice, ct)
+        );
 
     public Task Append(
         int counter,
