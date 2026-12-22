@@ -711,7 +711,18 @@ public class GameEngineTests
         run.Client.Verify(c => c.EnvelopeChanged(It.IsAny<EnvelopeDelta>()), Times.Exactly(2));
         run.Cache.Setup(c => c.Write(GameId, It.IsAny<GameEnvelope<TestState>>(), It.IsAny<CancellationToken>()))
             .Returns(Task.CompletedTask);
-        Assert.NotNull(await run.Engine.GetSnapshot(Connection, knownState: null));
+        run.History.Setup(h => h.LoadCurrent(GameId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StoredState<TestState>(2, Open));
+        run.History.Setup(h => h.GetHead(GameId, It.IsAny<CancellationToken>())).ReturnsAsync(2);
+        var summary = RewindSummary
+            .Empty.ApplyStep(new StepResult<TestState>(Closed), new PlayerChoice(Member, Close))
+            .ApplyStep(new StepResult<TestState>(Open));
+        run.History.Setup(h => h.GetRewindSummary(GameId, 2, It.IsAny<CancellationToken>())).ReturnsAsync(summary);
+
+        var snapshot = await run.Engine.GetSnapshot(Connection, knownState: null);
+
+        Assert.NotNull(snapshot);
+        Assert.Equal(2, snapshot.Envelope.Engine.GameVersion);
     }
 
     [Fact]
@@ -809,7 +820,7 @@ public class GameEngineTests
     [Theory]
     [InlineData(true)]
     [InlineData(false)]
-    public async Task GetSnapshot_ClientAhead_RebuildsWithNewGeneration(bool sameGeneration)
+    public async Task GetSnapshot_ClientAheadWithCurrentCache_PreservesGeneration(bool sameGeneration)
     {
         var run = CreateRun(loads: [Open], appends: []);
         await run.AddGame(Member);
@@ -827,8 +838,61 @@ public class GameEngineTests
         var snapshot = await run.Engine.GetSnapshot(Connection, known);
 
         Assert.NotNull(snapshot);
+        Assert.Equal(envelope.SyncId, snapshot.Envelope.SyncId);
+        Assert.Equal(envelope.Version, snapshot.Envelope.Version);
+        run.History.Verify(h => h.LoadCurrent(GameId, It.IsAny<CancellationToken>()), Times.Never);
+        run.Cache.Verify(
+            c => c.Write(GameId, It.IsAny<GameEnvelope<TestState>>(), It.IsAny<CancellationToken>()),
+            Times.Never
+        );
+    }
+
+    [Fact]
+    public async Task GetSnapshot_ClientAheadAndPersistedHeadAdvanced_RebuildsWithNewGeneration()
+    {
+        var run = CreateRun(loads: [Open], appends: []);
+        await run.AddGame(Member);
+        var envelope = new GameEnvelope<TestState>(
+            Guid.CreateVersion7(),
+            1,
+            new EngineState(0, InviteCode: null, [new MemberSlot(Member, IsOnline: false)], RewindSummary.Empty),
+            Open
+        );
+        run.Cache.Setup(c => c.Read(GameId, It.IsAny<CancellationToken>())).ReturnsAsync(envelope);
+        run.History.Setup(h => h.GetHead(GameId, It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        run.History.Setup(h => h.LoadCurrent(GameId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new StoredState<TestState>(1, Open));
+        run.History.Setup(h => h.GetRewindSummary(GameId, 1, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(RewindSummary.Empty.ApplyStep(new StepResult<TestState>(Open)));
+
+        var snapshot = await run.Engine.GetSnapshot(Connection, new KnownState(envelope.SyncId, 2, 1));
+
+        Assert.NotNull(snapshot);
         Assert.NotEqual(envelope.SyncId, snapshot.Envelope.SyncId);
-        run.History.Verify(h => h.LoadCurrent(GameId, It.IsAny<CancellationToken>()), Times.Once);
+        Assert.Equal(1, snapshot.Envelope.Engine.GameVersion);
+    }
+
+    [Fact]
+    public async Task GetSnapshot_ClientAheadAndCapacityChanged_RebuildsWithNewGeneration()
+    {
+        var run = CreateRun(loads: [Open], appends: []);
+        await run.AddGame(Member);
+        var game = await run.Db.Games.SingleAsync();
+        game.IntendedPlayersCount = 2;
+        await run.Db.SaveChangesAsync();
+        var envelope = new GameEnvelope<TestState>(
+            Guid.CreateVersion7(),
+            1,
+            new EngineState(0, InviteCode: null, [new MemberSlot(Member, IsOnline: false)], RewindSummary.Empty),
+            Open
+        );
+        run.Cache.Setup(c => c.Read(GameId, It.IsAny<CancellationToken>())).ReturnsAsync(envelope);
+
+        var snapshot = await run.Engine.GetSnapshot(Connection, new KnownState(envelope.SyncId, 2, 0));
+
+        Assert.NotNull(snapshot);
+        Assert.NotEqual(envelope.SyncId, snapshot.Envelope.SyncId);
+        Assert.Equal(2, snapshot.Envelope.Engine.Members.Count);
     }
 
     [Fact]

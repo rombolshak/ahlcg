@@ -122,13 +122,14 @@ public static partial class AuthEndpoints
     // caller's side they are the same intent ("make me this person") and the branch taken is
     // decided by state the caller does not have: whether the email is already on record.
     // Splitting them once meant a register button could destroy an anonymous player's games.
-    public static async Task<Results<Ok, ForbidHttpResult, BadRequest<IdentityResult>, StatusCodeHttpResult>> SignIn(
+    internal static async Task<Results<Ok, ForbidHttpResult, BadRequest<IdentityResult>, StatusCodeHttpResult>> SignIn(
         ClaimsPrincipal principal,
         UserManager<AppUser> userManager,
         SignInManager<AppUser> signInManager,
         AccountCreationLimiter limiter,
         HttpContext httpContext,
         RegisterRequest request,
+        IAnonymousAccountDeletion accountDeletion,
         ILogger<AppUser> logger
     )
     {
@@ -175,7 +176,7 @@ public static partial class AuthEndpoints
         // TODO transfer all data to the linked account
         if (loggedInUser is { IsAnonymous: true })
         {
-            await userManager.DeleteAsync(loggedInUser);
+            await accountDeletion.Delete(userManager, loggedInUser);
             LogAnonymousAccountDiscarded(logger, loggedInUser.Id, userToLogin.Id);
         }
 
@@ -196,10 +197,11 @@ public static partial class AuthEndpoints
             : TypedResults.Unauthorized();
     }
 
-    public static async Task Logout(
+    internal static async Task Logout(
         ClaimsPrincipal principal,
         UserManager<AppUser> userManager,
         SignInManager<AppUser> signInManager,
+        IAnonymousAccountDeletion accountDeletion,
         ILogger<AppUser> logger
     )
     {
@@ -213,7 +215,7 @@ public static partial class AuthEndpoints
 
         if (user.IsAnonymous)
         {
-            await userManager.DeleteAsync(user);
+            await accountDeletion.Delete(userManager, user);
             LogAnonymousAccountDeleted(logger, user.Id);
         }
 

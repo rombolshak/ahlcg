@@ -50,8 +50,12 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
                     (knownState.SyncId != envelope.SyncId || knownState.Version <= envelope.Version)
                     && knownState.GameVersion <= envelope.Engine.GameVersion
                 )
+                || !await IsCacheStale(gameId, envelope, ct)
             )
+            {
+                LogCacheHit(logger, gameId);
                 return envelope;
+            }
 
             recovery.Invalidate(gameId);
             reason = "stale_hint";
@@ -103,6 +107,7 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
                     if (!previousMembers.Contains(member))
                     {
                         await client.ResetRequired();
+                        LogMemberResetRequested(logger, gameId, member);
                         continue;
                     }
                     await client.EnvelopeChanged(projection.ProjectDelta(before, stamped, member));
@@ -146,6 +151,24 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
             .Where(g => g.Id == gameId)
             .Select(g => (int?)g.IntendedPlayersCount)
             .SingleOrDefaultAsync(ct);
+
+    private async Task<bool> IsCacheStale(Guid gameId, GameEnvelope<TState> envelope, CancellationToken ct)
+    {
+        if (await history.GetHead(gameId, ct) != envelope.Engine.GameVersion)
+            return true;
+        var game = await db.Games.AsNoTracking().Include(g => g.Members).SingleOrDefaultAsync(g => g.Id == gameId, ct);
+        var limits = rules.Configurator.MemberCountLimits;
+        if (
+            game is null
+            || game.IntendedPlayersCount < limits.Minimum
+            || game.IntendedPlayersCount > limits.Maximum
+            || game.IntendedPlayersCount < game.Members.Count
+        )
+            return true;
+        var actual = envelope.ApplyRoster(game, sessions.Find(gameId));
+        return actual.Engine.InviteCode != envelope.Engine.InviteCode
+            || !actual.Engine.Members.SequenceEqual(envelope.Engine.Members);
+    }
 
     private async Task<GameEnvelope<TState>?> RebuildIfCurrent(Guid gameId, int? capacity, CancellationToken ct)
     {
@@ -226,6 +249,12 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
 
     [LoggerMessage(LogLevel.Debug, "Requested resynchronization for game {GameId}")]
     private static partial void LogResetRequested(ILogger logger, Guid gameId);
+
+    [LoggerMessage(LogLevel.Debug, "Cached envelope served for game {GameId}")]
+    private static partial void LogCacheHit(ILogger logger, Guid gameId);
+
+    [LoggerMessage(LogLevel.Debug, "Requested resynchronization for game {GameId} user {UserId}")]
+    private static partial void LogMemberResetRequested(ILogger logger, Guid gameId, string userId);
 
     [LoggerMessage(LogLevel.Debug, "Cached envelope invalidated for game {GameId}")]
     private static partial void LogEnvelopeInvalidated(ILogger logger, Guid gameId);

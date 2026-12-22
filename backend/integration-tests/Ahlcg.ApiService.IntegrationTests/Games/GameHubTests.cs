@@ -1,5 +1,6 @@
 using System.Net;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
 using Tablier.Engine.Execution.Contracts;
@@ -219,6 +220,32 @@ public class GameHubTests(AppFixture fixture)
             "LastMember",
             await connection.InvokeAsync<string?>(nameof(GameHub.RemoveMember), userId, await GetKnown(connection))
         );
+    }
+
+    [Fact]
+    public async Task GetState_AnonymousOwnerLogsOut_DoesNotServeDeletedGame()
+    {
+        var ownerCookies = new CookieContainer();
+        using var owner = fixture.CreateClient(ownerCookies);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
+        var gameId = await HubTestSupport.CreateGame(owner);
+        await using var ownerConnection = HubTestSupport.BuildConnection(fixture, ownerCookies, $"gameId={gameId}");
+        await ownerConnection.StartAsync();
+        var code = await SetCapacityAndGetInvite(ownerConnection, 2);
+        var guestCookies = new CookieContainer();
+        using var guest = fixture.CreateClient(guestCookies);
+        await HubTestSupport.LoginAnonymously(fixture, guest);
+        (await guest.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(code))).EnsureSuccessStatusCode();
+        await using var guestConnection = HubTestSupport.BuildConnection(fixture, guestCookies, $"gameId={gameId}");
+        await guestConnection.StartAsync();
+        var snapshot = await HubTestSupport.GetSnapshot(guestConnection);
+        Assert.Equal(1, snapshot.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
+
+        (await owner.PostAsync("/auth/logout", content: null)).EnsureSuccessStatusCode();
+
+        await using var db = fixture.CreateDbContext();
+        Assert.False(await db.Games.AnyAsync(game => game.Id == gameId));
+        await Assert.ThrowsAsync<HubException>(() => HubTestSupport.GetSnapshot(guestConnection));
     }
 
     [Fact]

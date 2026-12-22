@@ -5,7 +5,7 @@ namespace Tablier.Engine.Execution;
 
 internal sealed partial class GameMutationGate(GameSessions sessions, ILogger<GameMutationGate> logger)
 {
-    private readonly Dictionary<Guid, MutationGate> _mutationGates = [];
+    private readonly Dictionary<(Guid GameId, string? OwnerId), MutationGate> _mutationGates = [];
     private readonly Lock _mutationGatesLock = new();
 
     internal Task<T> RunIfAdmitted<T>(
@@ -32,19 +32,28 @@ internal sealed partial class GameMutationGate(GameSessions sessions, ILogger<Ga
         public int Users { get; set; }
     }
 
-    internal async Task<TResult> Run<TResult>(
-        Guid gameId,
+    internal Task<TResult> Run<TResult>(Guid gameId, Func<Task<TResult>> operation, CancellationToken ct = default) =>
+        Run((gameId, null), operation, ct);
+
+    internal Task<TResult> RunForOwner<TResult>(
+        string ownerId,
         Func<Task<TResult>> operation,
         CancellationToken ct = default
+    ) => Run((Guid.Empty, ownerId), operation, ct);
+
+    private async Task<TResult> Run<TResult>(
+        (Guid GameId, string? OwnerId) key,
+        Func<Task<TResult>> operation,
+        CancellationToken ct
     )
     {
         MutationGate gate;
         lock (_mutationGatesLock)
         {
-            if (!_mutationGates.TryGetValue(gameId, out gate!))
+            if (!_mutationGates.TryGetValue(key, out gate!))
             {
                 gate = new MutationGate();
-                _mutationGates.Add(gameId, gate);
+                _mutationGates.Add(key, gate);
             }
             gate.Users++;
         }
@@ -63,7 +72,7 @@ internal sealed partial class GameMutationGate(GameSessions sessions, ILogger<Ga
                     gate.Semaphore.Release();
                 if (--gate.Users == 0)
                 {
-                    _mutationGates.Remove(gameId);
+                    _mutationGates.Remove(key);
                     gate.Semaphore.Dispose();
                 }
             }

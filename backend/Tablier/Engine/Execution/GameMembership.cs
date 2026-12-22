@@ -28,56 +28,12 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
 )
     where TState : ISchemaVersioned
 {
-    public async Task<CreateGameResult> Create(
+    public Task<CreateGameResult> Create(
         string owner,
         string idempotencyKey,
         JsonElement configuration,
         CancellationToken ct = default
-    )
-    {
-        var missing = configuration.ValueKind == JsonValueKind.Undefined;
-        if (missing || !GameGameplay<TConfiguration, TState, TView>.TryRead(configuration, out _))
-        {
-            LogConfigurationRefusedUnreadable(logger);
-            return new CreateGameResult.InvalidConfiguration(IsMissing: missing);
-        }
-
-        var now = timeProvider.GetUtcNow();
-        var game = new Game
-        {
-            OwnerId = owner,
-            IdempotencyKey = idempotencyKey,
-            Configuration = JsonDocument.Parse(configuration.GetRawText()),
-            CreatedAt = now,
-            LastPlayedAt = now,
-            IntendedPlayersCount = rules.Configurator.MemberCountLimits.Minimum,
-        };
-        var member = new GameMember
-        {
-            UserId = owner,
-            JoinedAt = now,
-            LastPlayedAt = now,
-        };
-        game.Members.Add(member);
-        game = await SaveOrFindReplayed(game, member, ct);
-        await mutationGate.Run(
-            game.Id,
-            async () =>
-            {
-                try
-                {
-                    await gameplay.Begin(game.Id, game.Configuration.RootElement, owner, ct);
-                }
-                catch (GameHistoryConflictException error) when (error.GameId == game.Id)
-                {
-                    LogHistoryAlreadyAdvanced(logger, game.Id, error.Version);
-                }
-                return true;
-            },
-            ct
-        );
-        return new CreateGameResult.Created(game);
-    }
+    ) => mutationGate.RunForOwner(owner, () => CreateCore(owner, idempotencyKey, configuration, ct), ct);
 
     public async Task<JoinGameResult> Join(string member, string code, CancellationToken ct = default)
     {
@@ -113,12 +69,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
                     LogAlreadyConnected(logger, connection.GameId, connection.UserId);
                     return true;
                 }
-                var change = sessions.Join(
-                    connection.GameId,
-                    connection.UserId,
-                    connection.ConnectionId,
-                    timeProvider.GetUtcNow()
-                );
+                sessions.Join(connection.GameId, connection.UserId, connection.ConnectionId, timeProvider.GetUtcNow());
                 try
                 {
                     await hub.Groups.AddToGroupAsync(connection.ConnectionId, connection.GameId.ToString(), ct);
@@ -132,12 +83,11 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
                         game.MemberCount,
                         game.IntendedPlayersCount
                     );
-                    if (change.MemberPresenceChanged || before.Engine.InviteCode != session?.InviteCode)
-                        await envelopes.SaveAndPublish(connection.GameId, before, before.ApplySession(session));
+                    await ReconcileEnvelope(connection.GameId, before, before.ApplySession(session));
                 }
                 catch
                 {
-                    await RollbackAdmission(connection);
+                    RollbackAdmission(connection, out _);
                     abort();
                     throw;
                 }
@@ -161,21 +111,18 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
             }
             catch
             {
-                var failedAt = timeProvider.GetUtcNow();
-                var failedChange = RollbackAdmission(connection, failedAt);
+                var failedChange = RollbackAdmission(connection, out var failedAt);
                 envelopes.Invalidate(connection.GameId);
                 if (failedChange.MemberPresenceChanged)
-                    await RequestResetAfterDisconnect(connection);
+                    await envelopes.RequestReset(connection.GameId);
                 await UpdateLastPlayedAtAfterFailure(connection, failedAt);
                 throw;
             }
-            var now = timeProvider.GetUtcNow();
-            var change = RollbackAdmission(connection, now);
+            var change = RollbackAdmission(connection, out var now);
             var session = change.Session;
             try
             {
-                if (change.MemberPresenceChanged || before.Engine.InviteCode != session?.InviteCode)
-                    await envelopes.SaveAndPublish(connection.GameId, before, before.ApplySession(session));
+                await ReconcileEnvelope(connection.GameId, before, before.ApplySession(session));
             }
             catch
             {
@@ -280,6 +227,57 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
             ct
         );
 
+    private async Task<CreateGameResult> CreateCore(
+        string owner,
+        string idempotencyKey,
+        JsonElement configuration,
+        CancellationToken ct = default
+    )
+    {
+        var missing = configuration.ValueKind == JsonValueKind.Undefined;
+        if (missing || !gameplay.TryRead(configuration, out _))
+        {
+            LogConfigurationRefusedUnreadable(logger);
+            return new CreateGameResult.InvalidConfiguration(IsMissing: missing);
+        }
+
+        var now = timeProvider.GetUtcNow();
+        var game = new Game
+        {
+            OwnerId = owner,
+            IdempotencyKey = idempotencyKey,
+            Configuration = JsonDocument.Parse(configuration.GetRawText()),
+            CreatedAt = now,
+            LastPlayedAt = now,
+            IntendedPlayersCount = rules.Configurator.MemberCountLimits.Minimum,
+        };
+        var member = new GameMember
+        {
+            UserId = owner,
+            JoinedAt = now,
+            LastPlayedAt = now,
+        };
+        game.Members.Add(member);
+        game = await SaveOrFindReplayed(game, member, ct);
+        await mutationGate.Run(
+            game.Id,
+            async () =>
+            {
+                try
+                {
+                    await gameplay.Begin(game.Id, game.Configuration.RootElement, owner, ct);
+                }
+                catch (GameHistoryConflictException error) when (error.GameId == game.Id)
+                {
+                    LogHistoryAlreadyAdvanced(logger, game.Id, error.Version);
+                }
+                return true;
+            },
+            ct
+        );
+        return new CreateGameResult.Created(game);
+    }
+
     private async Task UpdateLastPlayedAt(GameConnection connection, DateTimeOffset now)
     {
         var member = await db.GameMembers.FirstOrDefaultAsync(m =>
@@ -301,18 +299,6 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         catch (Exception error)
         {
             LogLastPlayedUpdateFailed(logger, connection.GameId, connection.UserId, error);
-        }
-    }
-
-    private async Task RequestResetAfterDisconnect(GameConnection connection)
-    {
-        try
-        {
-            await hub.Clients.Group(connection.GameId.ToString()).ResetRequired();
-        }
-        catch (Exception error)
-        {
-            LogTransportFailure(logger, connection.GameId, connection.UserId, "ResetRequired", error);
         }
     }
 
@@ -341,11 +327,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         var requiresReset = knownState.SyncId != before.SyncId;
         var session = sessions.SyncInviteCode(connection.GameId, game.Members.Count, game.IntendedPlayersCount);
         var reconciled = before.ApplyRoster(game, session);
-        var changed =
-            before.Engine.InviteCode != reconciled.Engine.InviteCode
-            || !before.Engine.Members.SequenceEqual(reconciled.Engine.Members);
-        if (changed)
-            await envelopes.SaveAndPublish(connection.GameId, before, reconciled);
+        var changed = await ReconcileEnvelope(connection.GameId, before, reconciled);
         if (requiresReset)
             await envelopes.RequestReset(connection.GameId);
         else if (!changed)
@@ -371,40 +353,34 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         }
     }
 
-    private Task RollbackAdmission(GameConnection connection)
+    private async Task<bool> ReconcileEnvelope(Guid gameId, GameEnvelope<TState> before, GameEnvelope<TState> after)
     {
-        RollbackAdmission(connection, timeProvider.GetUtcNow());
-        return Task.CompletedTask;
+        if (
+            before.Engine.InviteCode == after.Engine.InviteCode
+            && before.Engine.Members.SequenceEqual(after.Engine.Members)
+        )
+            return false;
+        await envelopes.SaveAndPublish(gameId, before, after);
+        return true;
     }
 
-    private SessionChange RollbackAdmission(GameConnection connection, DateTimeOffset now)
+    private SessionChange RollbackAdmission(GameConnection connection, out DateTimeOffset now)
     {
+        now = timeProvider.GetUtcNow();
         sessions.Revoke(connection, out _);
         return sessions.Leave(connection.GameId, connection.UserId, connection.ConnectionId, now);
     }
 
     private async Task<JoinGameResult> JoinCore(Guid gameId, string code, string member, CancellationToken ct = default)
     {
-        var attempt = new JoinAttempt();
-        JoinOutcome outcome;
-        try
-        {
-            outcome = await db
-                .Database.CreateExecutionStrategy()
-                .ExecuteAsync(
-                    attempt,
-                    (_, state, _) => CommitJoin(gameId, code, member, state, ct),
-                    async (_, state, _) =>
-                        new ExecutionResult<JoinOutcome>(await JoinWasCommitted(gameId, member, state), state.Outcome!),
-                    CancellationToken.None
-                );
-        }
-        catch
-        {
-            if (!await VerifyJoinOrInvalidate(gameId, member, attempt))
-                throw;
-            outcome = attempt.Outcome!;
-        }
+        var attempt = new MembershipAttempt<JoinOutcome>();
+        var outcome = await ExecuteMembershipChange(
+            gameId,
+            "join",
+            attempt,
+            state => CommitJoin(gameId, code, member, state, ct),
+            state => JoinWasCommitted(gameId, member, state)
+        );
         LogJoinOutcome(gameId, member, outcome);
 
         if (outcome.Result is JoinGameResult.Joined joined)
@@ -417,16 +393,14 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
             );
             if (outcome.Committed is not null)
             {
-                var advanced = outcome.Envelope!.ApplyStep(
+                await PublishMembershipChange(
+                    game,
+                    session,
+                    outcome.VerifiedMembers,
+                    outcome.Envelope!,
                     outcome.Step!,
-                    choice: null,
-                    gameVersion: outcome.Committed.Version
+                    outcome.Committed.Version
                 );
-                var envelope = outcome.VerifiedMembers is null
-                    ? advanced.ApplyRoster(game, session)
-                    : advanced.ApplyRoster(game.IntendedPlayersCount, outcome.VerifiedMembers, session);
-                envelope = await envelopes.SaveAndPublish(game.Id, outcome.Envelope!, envelope);
-                await gameplay.AdvanceNonPlayerSteps(game.Id, envelope, CancellationToken.None);
             }
         }
         return outcome.Result;
@@ -473,16 +447,17 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         List<string>? VerifiedMembers = null
     );
 
-    private sealed class JoinAttempt
+    private sealed class MembershipAttempt<TOutcome>
+        where TOutcome : class
     {
-        public JoinOutcome? Outcome { get; set; }
+        public TOutcome? Outcome { get; set; }
     }
 
     private async Task<JoinOutcome> CommitJoin(
         Guid gameId,
         string code,
         string member,
-        JoinAttempt attempt,
+        MembershipAttempt<JoinOutcome> attempt,
         CancellationToken ct = default
     )
     {
@@ -559,53 +534,63 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         );
     }
 
-    private async Task<bool> JoinWasCommitted(Guid gameId, string member, JoinAttempt attempt)
+    private async Task<bool> JoinWasCommitted(Guid gameId, string member, MembershipAttempt<JoinOutcome> attempt)
     {
         var outcome = attempt.Outcome;
         if (outcome?.Result is not JoinGameResult.Joined joined || outcome.Envelope is null || outcome.Step is null)
             return false;
-        var game = joined.Membership.Game!;
-        var persisted = await db
-            .Games.AsNoTracking()
-            .Where(g => g.Id == gameId)
-            .Select(g => new
-            {
-                g.IntendedPlayersCount,
-                Members = g.Members.OrderBy(m => m.JoinedAt).ThenBy(m => m.UserId).Select(m => m.UserId).ToList(),
-            })
-            .SingleOrDefaultAsync(CancellationToken.None);
-        var committed =
-            persisted is not null
-            && persisted.Members.Contains(member)
-            && persisted.IntendedPlayersCount == game.IntendedPlayersCount
-            && await history.IsAppendCommitted(
-                gameId,
-                outcome.Envelope.Engine.GameVersion,
-                outcome.Envelope.Game,
-                outcome.Step,
-                choice: null,
-                CancellationToken.None
-            );
+        var members = await VerifyMembershipChange(
+            gameId,
+            member,
+            joined.Membership.Game!,
+            outcome.Envelope,
+            outcome.Step,
+            present: true
+        );
+        var committed = members is not null;
         if (committed)
-            attempt.Outcome = outcome with { VerifiedMembers = persisted!.Members };
+            attempt.Outcome = outcome with { VerifiedMembers = members };
         return committed;
     }
 
-    private async Task<bool> VerifyJoinOrInvalidate(Guid gameId, string member, JoinAttempt attempt)
+    private async Task<TOutcome> ExecuteMembershipChange<TOutcome>(
+        Guid gameId,
+        string operation,
+        MembershipAttempt<TOutcome> attempt,
+        Func<MembershipAttempt<TOutcome>, Task<TOutcome>> commit,
+        Func<MembershipAttempt<TOutcome>, Task<bool>> verify
+    )
+        where TOutcome : class
     {
-        var verified = false;
         try
         {
-            verified = await JoinWasCommitted(gameId, member, attempt);
-            return verified;
+            return await db
+                .Database.CreateExecutionStrategy()
+                .ExecuteAsync(
+                    attempt,
+                    (_, state, _) => commit(state),
+                    async (_, state, _) => new ExecutionResult<TOutcome>(await verify(state), state.Outcome!),
+                    CancellationToken.None
+                );
         }
-        finally
+        catch
         {
-            if (!verified)
+            var verified = false;
+            try
             {
-                envelopes.Invalidate(gameId);
-                LogMutationUnverified(logger, gameId, "join");
+                verified = await verify(attempt);
+                if (verified)
+                    return attempt.Outcome!;
             }
+            finally
+            {
+                if (!verified)
+                {
+                    envelopes.Invalidate(gameId);
+                    LogMutationUnverified(logger, gameId, operation);
+                }
+            }
+            throw;
         }
     }
 
@@ -640,29 +625,14 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         CancellationToken ct
     )
     {
-        var attempt = new RemovalAttempt();
-        RemovalOutcome outcome;
-        try
-        {
-            outcome = await db
-                .Database.CreateExecutionStrategy()
-                .ExecuteAsync(
-                    attempt,
-                    (_, state, _) => CommitRemoval(connection, member, knownState, state, ct),
-                    async (_, state, _) =>
-                        new ExecutionResult<RemovalOutcome>(
-                            await RemovalWasCommitted(connection.GameId, member, state),
-                            state.Outcome!
-                        ),
-                    CancellationToken.None
-                );
-        }
-        catch
-        {
-            if (!await VerifyRemovalOrInvalidate(connection.GameId, member, attempt))
-                throw;
-            outcome = attempt.Outcome!;
-        }
+        var attempt = new MembershipAttempt<RemovalOutcome>();
+        var outcome = await ExecuteMembershipChange(
+            connection.GameId,
+            "removal",
+            attempt,
+            state => CommitRemoval(connection, member, knownState, state, ct),
+            state => RemovalWasCommitted(connection.GameId, member, state)
+        );
         if (outcome.Reason is not null)
         {
             if (outcome.Reason == MemberCommandRefusal.NotAMember)
@@ -691,16 +661,31 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
             game.IntendedPlayersCount
         );
         LogMemberRemoved(logger, gameId, member);
-        var advanced = outcome.Envelope!.ApplyStep(
+        await PublishMembershipChange(
+            game,
+            session,
+            outcome.VerifiedMembers,
+            outcome.Envelope!,
             outcome.Step!,
-            choice: null,
-            gameVersion: outcome.Committed!.Version
+            outcome.Committed!.Version
         );
-        var envelope = outcome.VerifiedMembers is null
+    }
+
+    private async Task PublishMembershipChange(
+        Game game,
+        GameSession? session,
+        List<string>? verifiedMembers,
+        GameEnvelope<TState> before,
+        StepResult<TState> step,
+        int gameVersion
+    )
+    {
+        var advanced = before.ApplyStep(step, choice: null, gameVersion);
+        var updated = verifiedMembers is null
             ? advanced.ApplyRoster(game, session)
-            : advanced.ApplyRoster(game.IntendedPlayersCount, outcome.VerifiedMembers, session);
-        envelope = await envelopes.SaveAndPublish(gameId, outcome.Envelope!, envelope);
-        await gameplay.AdvanceNonPlayerSteps(gameId, envelope, CancellationToken.None);
+            : advanced.ApplyRoster(game.IntendedPlayersCount, verifiedMembers, session);
+        var envelope = await envelopes.SaveAndPublish(game.Id, before, updated);
+        await gameplay.AdvanceNonPlayerSteps(game.Id, envelope, CancellationToken.None);
     }
 
     private sealed record RemovalOutcome(
@@ -712,16 +697,11 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         GameEnvelope<TState>? Envelope = null
     );
 
-    private sealed class RemovalAttempt
-    {
-        public RemovalOutcome? Outcome { get; set; }
-    }
-
     private async Task<RemovalOutcome> CommitRemoval(
         GameConnection connection,
         string member,
         KnownState? knownState,
-        RemovalAttempt attempt,
+        MembershipAttempt<RemovalOutcome> attempt,
         CancellationToken ct
     )
     {
@@ -762,11 +742,34 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         }
     }
 
-    private async Task<bool> RemovalWasCommitted(Guid gameId, string member, RemovalAttempt attempt)
+    private async Task<bool> RemovalWasCommitted(Guid gameId, string member, MembershipAttempt<RemovalOutcome> attempt)
     {
         var outcome = attempt.Outcome;
         if (outcome?.Game is null || outcome.Envelope is null || outcome.Step is null)
             return false;
+        var members = await VerifyMembershipChange(
+            gameId,
+            member,
+            outcome.Game,
+            outcome.Envelope,
+            outcome.Step,
+            present: false
+        );
+        var verified = members is not null;
+        if (verified)
+            attempt.Outcome = outcome with { VerifiedMembers = members };
+        return verified;
+    }
+
+    private async Task<List<string>?> VerifyMembershipChange(
+        Guid gameId,
+        string member,
+        Game expectedGame,
+        GameEnvelope<TState> envelope,
+        StepResult<TState> step,
+        bool present
+    )
+    {
         var game = await db
             .Games.AsNoTracking()
             .Where(g => g.Id == gameId)
@@ -776,39 +779,22 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
                 Members = g.Members.OrderBy(m => m.JoinedAt).ThenBy(m => m.UserId).Select(m => m.UserId).ToList(),
             })
             .SingleOrDefaultAsync(CancellationToken.None);
-        var verified =
-            game is not null
-            && !game.Members.Contains(member)
-            && game.IntendedPlayersCount == outcome.Game.IntendedPlayersCount
-            && await history.IsAppendCommitted(
-                gameId,
-                outcome.Envelope.Engine.GameVersion,
-                outcome.Envelope.Game,
-                outcome.Step,
-                choice: null,
-                CancellationToken.None
-            );
-        if (verified)
-            attempt.Outcome = outcome with { VerifiedMembers = game!.Members };
-        return verified;
-    }
-
-    private async Task<bool> VerifyRemovalOrInvalidate(Guid gameId, string member, RemovalAttempt attempt)
-    {
-        var verified = false;
-        try
-        {
-            verified = await RemovalWasCommitted(gameId, member, attempt);
-            return verified;
-        }
-        finally
-        {
-            if (!verified)
-            {
-                envelopes.Invalidate(gameId);
-                LogMutationUnverified(logger, gameId, "removal");
-            }
-        }
+        if (
+            game is null
+            || game.Members.Contains(member) != present
+            || game.IntendedPlayersCount != expectedGame.IntendedPlayersCount
+        )
+            return null;
+        return await history.IsAppendCommitted(
+            gameId,
+            envelope.Engine.GameVersion,
+            envelope.Game,
+            step,
+            choice: null,
+            CancellationToken.None
+        )
+            ? game.Members
+            : null;
     }
 
     private async Task<bool> RevokeMember(Guid gameId, string member)

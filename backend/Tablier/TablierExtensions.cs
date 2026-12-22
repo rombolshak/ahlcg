@@ -46,6 +46,7 @@ public static class TablierExtensions
         builder.Services.AddSingleton<GameSessions>();
         builder.Services.AddSingleton<GameMutationGate>();
         builder.Services.AddSingleton<GameEnvelopeRecovery>();
+        builder.Services.AddScoped<IAnonymousAccountDeletion, AnonymousAccountDeletion>();
         builder
             .Services.AddOptions<GameStateCacheOptions>()
             .BindConfiguration(GameStateCacheOptions.SectionName)

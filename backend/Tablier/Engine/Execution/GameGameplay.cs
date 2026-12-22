@@ -19,6 +19,8 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
 )
     where TState : ISchemaVersioned
 {
+    private readonly JsonSerializerOptions _configurationOptions = JsonSerializerOptions.Default;
+
     public Task<MemberSnapshot?> GetSnapshot(
         GameConnection connection,
         KnownState? knownState,
@@ -58,11 +60,7 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         await history.Begin(gameId, initial, ct);
     }
 
-    internal async Task AdvanceNonPlayerSteps(
-        Guid gameId,
-        GameEnvelope<TState> envelope,
-        CancellationToken ct = default
-    )
+    public async Task AdvanceNonPlayerSteps(Guid gameId, GameEnvelope<TState> envelope, CancellationToken ct = default)
     {
         try
         {
@@ -76,11 +74,11 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         }
     }
 
-    internal static bool TryRead(JsonElement configuration, [NotNullWhen(true)] out TConfiguration? value)
+    public bool TryRead(JsonElement configuration, [NotNullWhen(true)] out TConfiguration? value)
     {
         try
         {
-            value = configuration.Deserialize<TConfiguration>();
+            value = configuration.Deserialize<TConfiguration>(_configurationOptions);
             return value is not null;
         }
         catch (JsonException)

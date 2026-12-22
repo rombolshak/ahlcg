@@ -99,8 +99,10 @@ public class GameStateCacheTests(AppFixture fixture)
         await cache.Remove(gameId);
     }
 
-    [Fact]
-    public async Task Read_NullNonNullableRulesProperty_RejectsCachedValue()
+    [Theory]
+    [InlineData("Secrets", "null")]
+    [InlineData("Journal", "[null]")]
+    public async Task Read_NullNonNullableRulesValue_RejectsCachedValue(string property, string invalidJson)
     {
         await using var redis = await ConnectionMultiplexer.ConnectAsync(fixture.CacheConnectionString);
         var cache = new GameStateCache<FixtureState>(redis, Options.Create(new GameStateCacheOptions()));
@@ -120,7 +122,7 @@ public class GameStateCacheTests(AppFixture fixture)
         var key = await FindCacheKey(redis, gameId);
         var json = (string)(await database.StringGetAsync(key))!;
         var node = System.Text.Json.Nodes.JsonNode.Parse(json)!;
-        node["Game"]!["Secrets"] = null;
+        node["Game"]![property] = System.Text.Json.Nodes.JsonNode.Parse(invalidJson);
         await database.StringSetAsync(key, node.ToJsonString());
 
         await Assert.ThrowsAsync<JsonException>(() => cache.Read(gameId));

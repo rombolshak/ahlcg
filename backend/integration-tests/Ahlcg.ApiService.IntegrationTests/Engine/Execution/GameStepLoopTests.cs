@@ -104,7 +104,7 @@ public class GameStepLoopTests(AppFixture fixture)
         await using var game = await StartGameAsync();
         var sync = await game.GetStateAsync();
 
-        var executed = await game.ExecuteAsync("shared:inc");
+        var executed = await game.Execute("shared:inc");
 
         var change = await game.NextChangeAsync();
         Assert.Equal(1, executed);
@@ -131,7 +131,7 @@ public class GameStepLoopTests(AppFixture fixture)
         var sync = await game.GetStateAsync();
         var promised = Apply(sync, action);
 
-        await game.ExecuteAsync(action);
+        await game.Execute(action);
 
         var firstChange = await game.NextChangeAsync();
         var actual =
@@ -148,7 +148,7 @@ public class GameStepLoopTests(AppFixture fixture)
     {
         await using var game = await StartGameAsync();
 
-        var executed = await game.ExecuteAsync("nope");
+        var executed = await game.Execute("nope");
 
         Assert.Equal(-1, executed);
         Assert.False(await game.HasChangeWithin(TimeSpan.FromMilliseconds(500)));
@@ -162,7 +162,7 @@ public class GameStepLoopTests(AppFixture fixture)
         await using var game = await StartGameAsync();
         var sync = await game.GetStateAsync();
 
-        var executed = await game.ExecuteAsync("reveal");
+        var executed = await game.Execute("reveal");
 
         Assert.Equal(1, executed);
         var pending = await game.NextChangeAsync();
@@ -195,7 +195,7 @@ public class GameStepLoopTests(AppFixture fixture)
         );
         Assert.False(await first.HasChangeWithin(TimeSpan.FromMilliseconds(500)));
 
-        var results = await Task.WhenAll(first.ExecuteAsync("shared:inc"), second.ExecuteAsync("shared:inc"));
+        var results = await Task.WhenAll(first.Execute("shared:inc"), second.Execute("shared:inc"));
 
         Assert.Equal([1, 2], results.Order());
         await using var db = fixture.CreateDbContext();
@@ -214,8 +214,8 @@ public class GameStepLoopTests(AppFixture fixture)
     public async Task GetState_AfterExecute_ReportsTheLatestCommittedVersion()
     {
         await using var game = await StartGameAsync();
-        await game.ExecuteAsync("reveal");
-        await game.ExecuteAsync("shared:inc");
+        await game.Execute("reveal");
+        await game.Execute("shared:inc");
 
         var sync = await game.GetStateAsync();
 
@@ -292,7 +292,7 @@ public class GameStepLoopTests(AppFixture fixture)
         var ownerSync = await owner.GetStateAsync();
         var memberSync = await member.GetStateAsync();
 
-        var executed = await owner.ExecuteAsync("shared:inc");
+        var executed = await owner.Execute("shared:inc");
 
         Assert.Equal(HubTestSupport.GetKnownState(ownerSync).GameVersion + 1, executed);
         var ownerChange = await owner.NextChangeAsync();
@@ -314,8 +314,8 @@ public class GameStepLoopTests(AppFixture fixture)
         await using var __ = member;
         var before = await member.GetStateAsync();
 
-        await owner.ExecuteAsync("secret:inc");
-        await owner.ExecuteAsync("secret:inc");
+        await owner.Execute("secret:inc");
+        await owner.Execute("secret:inc");
 
         var changes = new[] { await member.NextChangeAsync(), await member.NextChangeAsync() };
         var after = await member.GetStateAsync();
@@ -542,7 +542,7 @@ public class GameStepLoopTests(AppFixture fixture)
         public async Task<string?> ReadNextInvite() =>
             (await GetStateAsync()).GetProperty("envelope").GetProperty("engine").GetProperty("inviteCode").GetString();
 
-        public async Task<int> ExecuteAsync(string action) =>
+        public async Task<int> Execute(string action) =>
             await Connection.InvokeAsync<int>(
                 nameof(GameHub.Execute),
                 action,
