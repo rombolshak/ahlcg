@@ -10,7 +10,7 @@ If a configured role/model is unavailable, finish independent preparation and re
 
 ## 1. Validate, audit, and explore
 
-Read the issue, its native `issueType.name` and state, ancestors, and native dependencies using `.claude/lib/project-status.md` and `.claude/lib/issue-dependencies.md`. Only open issues of type `Task`, `Sub-task`, or `Bug` can enter implementation. Stop on an unset or unsupported type and direct the user to grooming to confirm the intended type. Route `Initiative`, `Project`, and `Epic` to decomposition. Route `Feature Request` to decomposition or an approved retype during grooming. Route thin specs to grooming. Stop on open blockers and ask whether a disputed edge is stale.
+Read the issue, its native `issueType.name` and state, ancestors, and native dependencies using `.claude/lib/project-status.md` and `.claude/lib/issue-dependencies.md`. Only open issues of type `Task`, `Sub-task`, or `Bug` can enter implementation. Stop on an unset or unsupported type and direct the user to grooming to confirm the intended type. Route `Initiative`, `Project`, and `Epic` to decomposition. Route `Feature Request` to decomposition or an approved retype during grooming. Route thin specs to grooming. Stop on open blockers and ask whether a disputed edge is stale. When the user approves a combined cutover, retain dependencies between its issues and fulfill them in the approved implementation order within the shared PR.
 
 Delegate the full issue and inherited context to `issue-auditor`. Show material stale, wrong, or unverifiable claims. Explore the real affected code and neighboring implementations, starting at `docs/README.md` and `docs/architecture.md`; read frontend conventions for frontend changes. Plan against verified code. If acceptance criteria cannot be fulfilled as written, return to the human for grooming.
 
@@ -27,6 +27,10 @@ Design exploration is allowed here; file-by-file implementation planning is not.
 ## 3. Plan approval
 
 Present one concrete implementation plan against the approved requirements and mockups. Name files, design decisions, meaningful tests, and relevant conventions. Split the issue into smaller, independently reviewable and verifiable layers where practical; explain when one layer is sufficient. Prefer vertical slices. For each layer name scope, criteria subset, dependencies, branch/base, validation, and intended PR outcome. Map every issue criterion to a layer.
+
+Each layer should deliver coherent behavior through its normal entry points. When replacing a shared representation or protocol, keep its producer, consumers, persistence, publication and retirement of superseded paths in one cutover unless each intermediate layer has a stable contract and useful behavior of its own. Related issues may share a PR when they need the same cutover. Record the agreed combined scope, order and criteria in each issue.
+
+For architecture changes across service, persistence or client/server boundaries, include the proposed interface signatures and wire shapes, their result types, success and refusal semantics, and ownership of state and operations. Show interaction and data-flow diagrams covering the changed components. Identify the normal entry points, authoritative state, mutation and publication order, relevant concurrency and failure paths, and how external writes or access changes affect the new behavior. Name the observable assertions that prove these invariants. Make changes to approved contracts explicit before implementation continues.
 
 Do not propose UI wording. Describe only semantics, owning component, resource key, parameters, placement, and layout constraints needed to brief wording. Reference approved Figma frames rather than inventing dimensions.
 
@@ -59,6 +63,8 @@ git status --short
 ```
 
 This diff includes tracked staged and unstaged changes plus commits since the base. Separately read and supply all relevant untracked files; a tracked diff omits them. Include copy resources. Resolve an unexpectedly empty change set before reviewing. Using the current layer base excludes predecessor layers.
+
+Review the actual paths from normal entry points through all affected producers and consumers. Check the approved contracts and ownership against the implementation, including obsolete paths, duplicated transitions, no-ops, failure recovery, and access or data changes originating outside the layer when relevant. Inspect test assertions for the planned observable invariants, such as persisted versions, query counts, publication order and authorization outcomes. A review with missing applicable plan, criteria, changes or verification evidence is incomplete and needs those inputs before a ready verdict.
 
 Require separate findings on requirements, plan and mockup adherence, code quality and conventions, and security. Show the full report. For actionable defects, send a fix pass to the implementer (wording owns copy), rerun affected verification, and spawn a fresh review of the complete updated layer. Allow at most two fix passes after the initial review per layer. If the review after the second pass still finds defects, stop and call the human with unresolved findings and evidence. Do not submit or start the next layer. A wrong plan or scope dispute goes directly to the human.
 

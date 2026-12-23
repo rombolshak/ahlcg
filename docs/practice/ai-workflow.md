@@ -33,6 +33,16 @@ Record approved designs, plan, selected copy, base commits, layer progress, and 
 
 Record pre-existing changes and isolate the layer from unrelated files; unrelated dirty files may coexist. Use a separate worktree or resolve overlapping edits with the user. Do not stash, discard or include someone else's work. If Figma is unavailable, complete independent exploration and request access or an explicit exception with an agreed reviewable alternative; do not silently waive the design gate.
 
+## Published PR review follow-ups
+
+When asked to assess or address review feedback on an existing PR, start from its current head, intended base, issue and approved plan. Read unresolved review threads and recent review bodies, including bot architecture findings, outside-diff comments and pre-merge checks. Distinguish new findings from earlier addressed feedback. Inspect hosted CI results and current mergeability when relevant, fetching the target base before diagnosing conflicts.
+
+- Verify each finding against the actual code and the approved requirements. Record which findings need fixes, which have already been addressed, and the evidence or rationale for any deferred or inapplicable finding. Use existing authorization for narrow fixes within the approved scope. Bring changes to product intent or the approved contract back to the relevant approval gate.
+- If resolving an authorized merge conflict, integrate the current target base into the PR branch and verify the combined tree. Check whether a dependency failure already has a fix on the base branch or in a dependency PR. Prefer the independent dependency fix when practical; document any dependency change added to the current PR with its reason and approval.
+- Verify the final changes through the applicable checks, independently review the affected criteria and contracts, sync affected docs, and publish with the existing PR and stack. Use the original issue plan and scope alongside the review findings when briefing the reviewer and implementer. Follow the shared work and shipping procedures for verification, fix passes and authorization.
+- Assign one owner to the review replies. After publishing fixes, reply in every addressed thread with the change and commit or the reason for keeping the existing behavior. Respond to findings in review bodies that have no inline thread in one linked summary. Verify the posted replies and their actual thread membership. Preserve unresolved review threads for the reviewer unless explicitly authorized to resolve them.
+- When authorized to request another automated review, check whether one is already running for the published head and request it once if needed. Confirm that the service accepted the request or report its actual response. Report hosted checks and review approval as separate results from local verification and mergeability.
+
 ## Supporting actions and configuration
 
 - `wording`: choose copy independently; load the copy standard on every run. English only.
@@ -102,7 +112,7 @@ Two different links, both native GitHub, both used:
 
 They are independent: nesting an issue does not order it, and blocking it does not nest it. Siblings block each other; a child is never "blocked by" its own parent.
 
-`/work` checks `blocked_by` before it starts and stops if anything there is still open, naming it. That is a stop, not a refusal — say the blocker is stale and it will offer to remove the edge rather than route around it silently.
+`/work` checks `blocked_by` before it starts and stops if anything there is still open, naming it. When a blocker is stale, it offers to remove the edge after confirmation. In a user-approved combined cutover, dependencies between the included issues establish the implementation order within the shared PR and the edges remain in place.
 
 The procedure and API shape are in `.claude/lib/issue-dependencies.md`.
 
