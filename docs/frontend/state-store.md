@@ -4,6 +4,8 @@
 
 `frontend/src/app/features/games/session/with-game-session.ts` owns the active `/game/:id` fixture page's state through `FixtureGameStore`. It is separate from the Arkham board store below.
 
+`pages/fixture-game/state/fixture-view.model.ts` validates the recipient view, including integer `round` and `actionsRemaining`, nullable `turnOwnerId` and `delegatedPlayerId`, and the member-ID-to-integer `scores` map. These fields mirror `FixtureView` on the server; other members' counters remain signs in `others`.
+
 - `GameConnectionService` owns transport and validates wire payloads. `withGameSession` subscribes before connecting and owns snapshot requests, buffering and envelope ordering.
 - `_known` tracks confirmed `syncId`, envelope `version` and durable `gameVersion`. `_engine` and `_confirmedView` hold confirmed server data. `viewModel` may contain one optimistic action preview. Invite and presence derive from `engine.inviteCode` and `engine.members`. Names come from the identity lookup.
 - Full snapshots validate both engine and game before installation. Deltas apply and validate both candidate parts atomically. Same-generation revisions must be consecutive. Duplicates are ignored, gaps and unknown generations request a snapshot, and retired generations are fenced. Snapshot results cannot regress confirmed revisions or durable game versions.

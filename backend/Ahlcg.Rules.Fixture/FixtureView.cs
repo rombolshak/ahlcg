@@ -15,5 +15,10 @@ public sealed record FixtureView(
     int OwnSecret,
     IReadOnlyDictionary<string, SecretSign> Others,
     IReadOnlyList<FixtureJournalEntry> Journal,
-    IReadOnlyList<string> ActingPlayers
+    IReadOnlyList<string> ActingPlayers,
+    int Round,
+    string? TurnOwnerId,
+    int ActionsRemaining,
+    string? DelegatedPlayerId,
+    IReadOnlyDictionary<string, int> Scores
 );

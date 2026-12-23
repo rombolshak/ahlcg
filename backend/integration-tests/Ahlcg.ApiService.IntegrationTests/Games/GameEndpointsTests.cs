@@ -104,7 +104,7 @@ public class GameEndpointsTests(AppFixture fixture)
             "shared:inc",
             HubTestSupport.GetKnownState(snapshot)
         );
-        Assert.Equal(1, committed);
+        Assert.Equal(2, committed);
         await using var db = fixture.CreateDbContext();
         var stepsBefore = await db.GameSteps.CountAsync(s => s.GameId == original.Id);
         var snapshotsBefore = await db.GameSnapshots.CountAsync(s => s.GameId == original.Id);

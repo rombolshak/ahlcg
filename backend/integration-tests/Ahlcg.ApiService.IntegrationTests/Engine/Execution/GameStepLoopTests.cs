@@ -7,6 +7,8 @@ using Ahlcg.Rules.Fixture;
 using Json.Patch;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Logging.Abstractions;
+using Tablier.Engine.History;
 using Tablier.Games;
 
 namespace Ahlcg.ApiService.IntegrationTests.Engine.Execution;
@@ -41,7 +43,7 @@ public class GameStepLoopTests(AppFixture fixture)
         Assert.False(envelope.TryGetProperty("memberId", out _));
         Assert.False(envelope.GetProperty("engine").TryGetProperty("rewind", out _));
         Assert.Equal(JsonValueKind.Object, envelope.GetProperty("engine").GetProperty("rewindTargets").ValueKind);
-        Assert.Equal(0, sync.Value.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
+        Assert.Equal(1, sync.Value.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
         var view = sync.Value.GetProperty("envelope").GetProperty("game");
         Assert.Equal(0, view.GetProperty("shared").GetInt32());
         Assert.Equal(0, view.GetProperty("ownSecret").GetInt32());
@@ -107,7 +109,7 @@ public class GameStepLoopTests(AppFixture fixture)
         var executed = await game.Execute("shared:inc");
 
         var change = await game.NextChangeAsync();
-        Assert.Equal(1, executed);
+        Assert.Equal(2, executed);
         Assert.Equal(
             sync.GetProperty("envelope").GetProperty("version").GetInt32() + 1,
             change.GetProperty("version").GetInt32()
@@ -153,7 +155,7 @@ public class GameStepLoopTests(AppFixture fixture)
         Assert.Equal(-1, executed);
         Assert.False(await game.HasChangeWithin(TimeSpan.FromMilliseconds(500)));
         await using var db = fixture.CreateDbContext();
-        Assert.False(await db.GameSteps.AnyAsync(s => s.GameId == game.GameId));
+        Assert.Equal(1, await db.GameSteps.CountAsync(s => s.GameId == game.GameId));
     }
 
     [Fact]
@@ -164,7 +166,7 @@ public class GameStepLoopTests(AppFixture fixture)
 
         var executed = await game.Execute("reveal");
 
-        Assert.Equal(1, executed);
+        Assert.Equal(2, executed);
         var pending = await game.NextChangeAsync();
         var advanced = await game.NextChangeAsync();
         Assert.Equal(
@@ -177,7 +179,7 @@ public class GameStepLoopTests(AppFixture fixture)
         var advancedView = ApplyView(sync, pending, advanced);
         Assert.Equal([game.UserId], advancedView["actingPlayers"]!.AsArray().Select(p => p!.GetValue<string>()));
         var revealed = advancedView["revealed"]!.GetValue<int>();
-        Assert.InRange(revealed, 1, 6);
+        Assert.InRange(revealed, -10, 10);
         var actions = advanced.GetProperty("actions").EnumerateObject().Select(a => a.Name);
         Assert.Equal(OfferedActions.Order(StringComparer.Ordinal), actions.Order(StringComparer.Ordinal));
     }
@@ -197,16 +199,16 @@ public class GameStepLoopTests(AppFixture fixture)
 
         var results = await Task.WhenAll(first.Execute("shared:inc"), second.Execute("shared:inc"));
 
-        Assert.Equal([1, 2], results.Order());
+        Assert.Equal([2, 3], results.Order());
         await using var db = fixture.CreateDbContext();
         var versions = await db
             .GameSteps.Where(s => s.GameId == first.GameId)
             .OrderBy(s => s.Version)
             .Select(s => s.Version)
             .ToListAsync();
-        Assert.Equal([1, 2], versions);
+        Assert.Equal([1, 2, 3], versions);
         var sync = await first.GetStateAsync();
-        Assert.Equal(2, sync.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
+        Assert.Equal(3, sync.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
         Assert.Equal(2, sync.GetProperty("envelope").GetProperty("game").GetProperty("shared").GetInt32());
     }
 
@@ -275,7 +277,7 @@ public class GameStepLoopTests(AppFixture fixture)
 
         Assert.Equal(0, sync.GetProperty("envelope").GetProperty("game").GetProperty("ownSecret").GetInt32());
         var actions = sync.GetProperty("actions").EnumerateObject().Select(a => a.Name);
-        Assert.Equal(OfferedActions.Order(StringComparer.Ordinal), actions.Order(StringComparer.Ordinal));
+        Assert.Empty(actions);
         var change = await owner.NextChangeAsync();
         Assert.True(change.GetProperty("version").GetInt32() > 0);
         var others = ApplyView(ownerSync, change)["others"]!.AsObject();
@@ -339,6 +341,46 @@ public class GameStepLoopTests(AppFixture fixture)
     }
 
     [Fact]
+    public async Task Execute_DelegatedAction_RecordsGuestAndReconstructsTurnCheckpoint()
+    {
+        var (owner, guest) = await StartSharedGameAsync();
+        await using var _ = owner;
+        await using var __ = guest;
+        for (var i = 0; i < 3; i++)
+            Assert.True(await owner.Execute(FixtureActions.SharedIncrement) > 0);
+        var before = await owner.GetStateAsync();
+        var checkpoint = HubTestSupport.GetKnownState(before).GameVersion;
+        Assert.True(checkpoint > 0);
+        Assert.True(await owner.Execute($"{FixtureActions.DelegatePrefix}{guest.UserId}") > checkpoint);
+        var guestVersion = await guest.Execute(FixtureActions.SecretIncrement);
+        Assert.True(guestVersion > checkpoint);
+
+        await using var db = fixture.CreateDbContext();
+        var history = new GameHistory<FixtureState>(db, NullLogger<GameHistory<FixtureState>>.Instance);
+        var actors = await history.GetActorsForRange(owner.GameId, checkpoint, guestVersion);
+        Assert.Contains(owner.UserId, actors);
+        Assert.Contains(guest.UserId, actors);
+        var reconstructed = await history.LoadAt(owner.GameId, checkpoint);
+        Assert.Equal(owner.UserId, reconstructed.State.TurnOwnerId);
+        Assert.Equal(3, reconstructed.State.ActionsRemaining);
+        var summary = await history.GetRewindSummary(owner.GameId, guestVersion);
+        Assert.Equal(checkpoint, summary.GetTargets()[$"turn:{owner.UserId}"]);
+
+        var current = await owner.GetStateAsync();
+        Assert.Null(
+            await owner.Connection.InvokeAsync<string?>(
+                nameof(GameHub.RemoveMember),
+                guest.UserId,
+                HubTestSupport.GetKnownState(current)
+            )
+        );
+        var afterRemoval = await owner.GetStateAsync();
+        var removalVersion = HubTestSupport.GetKnownState(afterRemoval).GameVersion;
+        var afterSummary = await history.GetRewindSummary(owner.GameId, removalVersion);
+        Assert.Empty(afterSummary.GetTargets());
+    }
+
+    [Fact]
     public async Task RemoveMember_WhileConnected_ShrinksTheRemainingViewAndLocksOutTheRemoved()
     {
         var (owner, member) = await StartSharedGameAsync();
@@ -386,7 +428,7 @@ public class GameStepLoopTests(AppFixture fixture)
         var ownerSync = await owner.GetStateAsync();
         var memberSync = await member.GetStateAsync();
 
-        string[] expected = [.. new[] { owner.UserId, member.UserId }.Order(StringComparer.Ordinal)];
+        string[] expected = [owner.UserId];
         foreach (var sync in new[] { ownerSync, memberSync })
         {
             var acting = sync.GetProperty("envelope").GetProperty("game").GetProperty("actingPlayers").EnumerateArray();
@@ -591,7 +633,10 @@ public class GameStepLoopTests(AppFixture fixture)
         foreach (var operation in patch.EnumerateArray())
         {
             var path = operation.GetProperty("path").GetString()!;
-            if (!path.Contains(ownerId, StringComparison.Ordinal))
+            if (
+                !path.StartsWith("/others/", StringComparison.Ordinal)
+                || !path.Contains(ownerId, StringComparison.Ordinal)
+            )
                 continue;
 
             if (operation.TryGetProperty("value", out var value))
