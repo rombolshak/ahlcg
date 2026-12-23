@@ -9,8 +9,9 @@
 | Game state store with RFC6902 patching and arktype validation | Implemented, frontend only |
 | Fixture game view (`/game/:id`: shared counter, own secret, other members by name, journal) | Implemented, renders the server's fixture view. Scaffolding until the Arkham board takes server state (#151) |
 | Game records: create, list recent and completed, fetch the latest (`/games`) | Implemented, backend + frontend. The main menu creates and continues games; Case files lists them. Nothing sets a game completed yet |
-| Persistence and step loop of game *state* within a game | Implemented, backend only, against the fixture rules module. History begins on game creation, with `GetState` and `Execute` on the hub and a `StateChanged` per committed version. The history store reconstructs eligible past versions from snapshots and patches. Store-level rewind, live checkpoint summaries and actor-range queries are available through the internal `IGameHistory` interface. See [Game history](backend/backend.md#game-history). The only rules module is the fixture, whose frontend view also calls `Execute` |
-| SignalR | Server hub with SQL membership admission on connect/reconnect, in-memory connection admission for later game commands, roster reads and member/capacity mutations, one group per game and one per member, connect/disconnect broadcasts, and the step loop above; the client connects from the game view, pulls state with `GetState` on connect and reconnect, and emits version-ordered state events. It does not interpret the view |
+| Persistence and step loop of game *state* within a game | Implemented, backend only, against the fixture rules module. History begins on game creation, with `GetState` and `Execute` on the hub. After an appended step, the engine attempts per-member `EnvelopeChanged` delivery. The history store reconstructs eligible past versions from snapshots and patches. Store-level rewind, live checkpoint summaries and actor-range queries are available through the internal `IGameHistory` interface. See [Game history](backend/backend.md#game-history). The only rules module is the fixture, whose frontend view also calls `Execute` |
+| SignalR | SQL membership admission on connect/reconnect, process-owned connection admission, identity roster reads and member/capacity mutations. `GetState` supplies a full member envelope and action offers. Versioned `EnvelopeChanged` deltas carry engine and private game-view patches. The client owns synchronization and optimistic reconciliation. See [the hub contract](backend/api.md#signalr-game) |
+| Complete game-envelope cache | Implemented, server-side Valkey cache of full rules state, engine metadata and rewind summary. PostgreSQL remains authoritative. SignalR serves projected member views. See [The step loop](backend/backend.md#the-step-loop) |
 | Deployment | **Does not exist**. Aspire is local-dev orchestration only |
 
 `GameViewComponent.ngOnInit` calls `this.gameState.setState(testGameState)` — the board is populated from `@domain/testing/test-game-state`. Patches are replayed locally by `DebugTimelineService`, not received from a server. No route reaches it today.
@@ -25,7 +26,7 @@ frontend/  Angular 22 SPA          →  /api/*  →  backend/Ahlcg.ApiService  �
 Local orchestration (`backend/Ahlcg.AppHost`, .NET Aspire), in dependency order:
 
 1. `postgresdb` (Postgres container) with PgAdmin, exposing database `ahlcg`
-2. `cache` (Valkey container) — wired into the API through its Redis client registration. Game history reads and writes go directly to PostgreSQL
+2. `cache` (Valkey container) — caches complete server-side game envelopes through `IGameStateCache<TState>`. PostgreSQL remains authoritative for game history. See [The step loop](backend/backend.md#the-step-loop)
 3. `migrator` — applies EF migrations, then exits (`WaitForCompletion`)
 4. `apiservice` — the API, health-checked on `/health`
 5. `webfrontend` — the Angular dev server, started via `AddViteApp(..., "start")`

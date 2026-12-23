@@ -1,5 +1,6 @@
 using System.Net;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
+using Microsoft.AspNetCore.SignalR;
 using Microsoft.AspNetCore.SignalR.Client;
 using Microsoft.EntityFrameworkCore;
 using Tablier.Engine.Execution.Contracts;
@@ -25,13 +26,16 @@ public class GameHubTests(AppFixture fixture)
         var gameId = await HubTestSupport.CreateGame(client);
 
         await using var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}");
-        var announced = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        connection.On<string>(nameof(IGameClient.MemberConnected), id => announced.TrySetResult(id));
 
         await connection.StartAsync();
 
         Assert.Equal(HubConnectionState.Connected, connection.State);
-        Assert.Equal(userId, await HubTestSupport.AwaitWithTimeout(announced.Task));
+        var snapshot = await HubTestSupport.GetSnapshot(connection);
+        var slot = Assert.Single(
+            snapshot.GetProperty("envelope").GetProperty("engine").GetProperty("members").EnumerateArray()
+        );
+        Assert.Equal(userId, slot.GetProperty("userId").GetString());
+        Assert.True(slot.GetProperty("isOnline").GetBoolean());
     }
 
     [Fact]
@@ -91,6 +95,7 @@ public class GameHubTests(AppFixture fixture)
         await using (var connection = HubTestSupport.BuildConnection(fixture, cookies, $"gameId={gameId}"))
         {
             await connection.StartAsync();
+            await HubTestSupport.GetSnapshot(connection);
             await connection.StopAsync();
         }
 
@@ -107,15 +112,8 @@ public class GameHubTests(AppFixture fixture)
         var gameId = await HubTestSupport.CreateGame(owner);
 
         await using var ownerConnection = HubTestSupport.BuildConnection(fixture, ownerCookies, $"gameId={gameId}");
-        var invite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        ownerConnection.On<string?>(nameof(IGameClient.InviteCodeChanged), code =>
-        {
-            if (code is not null)
-                invite.TrySetResult(code);
-        });
         await ownerConnection.StartAsync();
-        Assert.Null(await ownerConnection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 2));
-        var code = await HubTestSupport.AwaitWithTimeout(invite.Task);
+        var code = await SetCapacityAndGetInvite(ownerConnection, 2);
         var targetCookies = new CookieContainer();
         using var target = fixture.CreateClient(targetCookies);
         var targetId = await HubTestSupport.LoginAnonymously(fixture, target);
@@ -127,7 +125,13 @@ public class GameHubTests(AppFixture fixture)
         connection.On<string>(nameof(IGameClient.Exit), reason => exited.TrySetResult(reason));
         await connection.StartAsync();
 
-        Assert.Null(await ownerConnection.InvokeAsync<string?>(nameof(GameHub.RemoveMember), targetId));
+        Assert.Null(
+            await ownerConnection.InvokeAsync<string?>(
+                nameof(GameHub.RemoveMember),
+                targetId,
+                await GetKnown(ownerConnection)
+            )
+        );
 
         Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(exited.Task));
 
@@ -147,21 +151,8 @@ public class GameHubTests(AppFixture fixture)
         await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await HubTestSupport.CreateGame(owner);
         await using var ownerConnection = HubTestSupport.BuildConnection(fixture, ownerCookies, $"gameId={gameId}");
-        var firstCode = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var rotated = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        string? oldCode = null;
-        ownerConnection.On<string?>(nameof(IGameClient.InviteCodeChanged), code =>
-        {
-            if (code is null)
-                return;
-            if (oldCode is null)
-                firstCode.TrySetResult(code);
-            else if (code != oldCode)
-                rotated.TrySetResult(code);
-        });
         await ownerConnection.StartAsync();
-        Assert.Null(await ownerConnection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 3));
-        oldCode = await HubTestSupport.AwaitWithTimeout(firstCode.Task);
+        var oldCode = await SetCapacityAndGetInvite(ownerConnection, 3);
         var targetCookies = new CookieContainer();
         using var target = fixture.CreateClient(targetCookies);
         var targetId = await HubTestSupport.LoginAnonymously(fixture, target);
@@ -177,13 +168,25 @@ public class GameHubTests(AppFixture fixture)
         await second.StartAsync();
 
         await AssertAdmitted(first, second);
-        Assert.Null(await ownerConnection.InvokeAsync<string?>(nameof(GameHub.RemoveMember), targetId));
+        Assert.Null(
+            await ownerConnection.InvokeAsync<string?>(
+                nameof(GameHub.RemoveMember),
+                targetId,
+                await GetKnown(ownerConnection)
+            )
+        );
 
         Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(firstExit.Task));
         Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(secondExit.Task));
-        Assert.Null(await first.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc"));
-        Assert.Null(await second.InvokeAsync<int?>(nameof(GameHub.Execute), "shared:inc"));
-        Assert.NotEqual(oldCode, await HubTestSupport.AwaitWithTimeout(rotated.Task));
+        Assert.Equal(
+            -1,
+            await first.InvokeAsync<int>(nameof(GameHub.Execute), "shared:inc", await GetKnown(ownerConnection))
+        );
+        Assert.Equal(
+            -1,
+            await second.InvokeAsync<int>(nameof(GameHub.Execute), "shared:inc", await GetKnown(ownerConnection))
+        );
+        Assert.NotEqual(oldCode, await GetInvite(ownerConnection));
         var rejoin = await target.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(oldCode));
         Assert.Equal(HttpStatusCode.NotFound, rejoin.StatusCode);
     }
@@ -203,9 +206,46 @@ public class GameHubTests(AppFixture fixture)
         var member = Assert.Single(members);
         Assert.Equal(userId, member.UserId);
         Assert.True(member.IsAnonymous);
-        Assert.True(member.IsOnline);
-        Assert.Equal("BelowMemberCount", await connection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 0));
-        Assert.Equal("LastMember", await connection.InvokeAsync<string?>(nameof(GameHub.RemoveMember), userId));
+        var wireMembers = await connection.InvokeAsync<System.Text.Json.JsonElement>(nameof(GameHub.GetMembers));
+        Assert.False(Assert.Single(wireMembers.EnumerateArray()).TryGetProperty("isOnline", out _));
+        Assert.Equal(
+            "BelowMemberCount",
+            await connection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 0, await GetKnown(connection))
+        );
+        Assert.Equal(
+            "OutsideAllowedRange",
+            await connection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 129, await GetKnown(connection))
+        );
+        Assert.Equal(
+            "LastMember",
+            await connection.InvokeAsync<string?>(nameof(GameHub.RemoveMember), userId, await GetKnown(connection))
+        );
+    }
+
+    [Fact]
+    public async Task GetState_AnonymousOwnerLogsOut_DoesNotServeDeletedGame()
+    {
+        var ownerCookies = new CookieContainer();
+        using var owner = fixture.CreateClient(ownerCookies);
+        await HubTestSupport.LoginAnonymously(fixture, owner);
+        var gameId = await HubTestSupport.CreateGame(owner);
+        await using var ownerConnection = HubTestSupport.BuildConnection(fixture, ownerCookies, $"gameId={gameId}");
+        await ownerConnection.StartAsync();
+        var code = await SetCapacityAndGetInvite(ownerConnection, 2);
+        var guestCookies = new CookieContainer();
+        using var guest = fixture.CreateClient(guestCookies);
+        await HubTestSupport.LoginAnonymously(fixture, guest);
+        (await guest.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(code))).EnsureSuccessStatusCode();
+        await using var guestConnection = HubTestSupport.BuildConnection(fixture, guestCookies, $"gameId={gameId}");
+        await guestConnection.StartAsync();
+        var snapshot = await HubTestSupport.GetSnapshot(guestConnection);
+        Assert.Equal(1, snapshot.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
+
+        (await owner.PostAsync("/auth/logout", content: null)).EnsureSuccessStatusCode();
+
+        await using var db = fixture.CreateDbContext();
+        Assert.False(await db.Games.AnyAsync(game => game.Id == gameId));
+        await Assert.ThrowsAsync<HubException>(() => HubTestSupport.GetSnapshot(guestConnection));
     }
 
     [Fact]
@@ -216,36 +256,78 @@ public class GameHubTests(AppFixture fixture)
         var ownerId = await HubTestSupport.LoginAnonymously(fixture, owner);
         var gameId = await HubTestSupport.CreateGame(owner);
         await using var ownerConnection = HubTestSupport.BuildConnection(fixture, ownerCookies, $"gameId={gameId}");
-        var invite = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-        ownerConnection.On<string?>(nameof(IGameClient.InviteCodeChanged), code =>
-        {
-            if (code is not null)
-                invite.TrySetResult(code);
-        });
         await ownerConnection.StartAsync();
-        Assert.Null(await ownerConnection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 2));
-        var code = await HubTestSupport.AwaitWithTimeout(invite.Task);
+        var code = await SetCapacityAndGetInvite(ownerConnection, 2);
         var guestCookies = new CookieContainer();
         using var guest = fixture.CreateClient(guestCookies);
         var guestId = await HubTestSupport.LoginAnonymously(fixture, guest);
         (await guest.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(code))).EnsureSuccessStatusCode();
         await using var guestConnection = HubTestSupport.BuildConnection(fixture, guestCookies, $"gameId={gameId}");
+        var exited = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        guestConnection.On<string>(nameof(IGameClient.Exit), reason => exited.TrySetResult(reason));
         await guestConnection.StartAsync();
         Assert.NotNull(await guestConnection.InvokeAsync<MemberDto[]?>(nameof(GameHub.GetMembers)));
+        var guestSnapshot = await HubTestSupport.GetSnapshot(guestConnection);
+        Assert.Equal(1, HubTestSupport.GetKnownState(guestSnapshot).GameVersion);
+        var known = await GetKnown(ownerConnection);
+        var reset = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ownerConnection.On(nameof(IGameClient.ResetRequired), () => reset.TrySetResult(true));
         await using var before = fixture.CreateDbContext();
         var stepCount = await before.GameSteps.CountAsync(s => s.GameId == gameId);
 
         (await guest.PostAsync("/auth/logout", content: null)).EnsureSuccessStatusCode();
 
+        Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(exited.Task));
+        Assert.Null(
+            await guestConnection.InvokeAsync<System.Text.Json.JsonElement?>(nameof(GameHub.GetState), (object?)null)
+        );
+        Assert.Equal(-1, await guestConnection.InvokeAsync<int>(nameof(GameHub.Execute), "shared:inc", known));
+        Assert.True(await HubTestSupport.AwaitWithTimeout(reset.Task));
+        var recovered = await HubTestSupport.GetSnapshot(ownerConnection);
+        var members = recovered.GetProperty("envelope").GetProperty("engine").GetProperty("members").EnumerateArray();
+        Assert.DoesNotContain(members, slot => slot.GetProperty("userId").GetString() == guestId);
         Assert.Null(await guestConnection.InvokeAsync<MemberDto[]?>(nameof(GameHub.GetMembers)));
-        Assert.Equal("NotAMember", await guestConnection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), 5));
-        Assert.Equal("NotAMember", await guestConnection.InvokeAsync<string?>(nameof(GameHub.RemoveMember), "missing"));
+        Assert.Equal(
+            "NotAMember",
+            await guestConnection.InvokeAsync<string?>(
+                nameof(GameHub.SetMemberCount),
+                5,
+                await GetKnown(ownerConnection)
+            )
+        );
+        Assert.Equal(
+            "NotAMember",
+            await guestConnection.InvokeAsync<string?>(
+                nameof(GameHub.RemoveMember),
+                "missing",
+                await GetKnown(ownerConnection)
+            )
+        );
         await using var after = fixture.CreateDbContext();
         Assert.False(await after.GameMembers.AnyAsync(m => m.GameId == gameId && m.UserId == guestId));
         Assert.True(await after.GameMembers.AnyAsync(m => m.GameId == gameId && m.UserId == ownerId));
         Assert.Equal(2, await after.Games.Where(g => g.Id == gameId).Select(g => g.IntendedPlayersCount).SingleAsync());
         Assert.Equal(stepCount, await after.GameSteps.CountAsync(s => s.GameId == gameId));
         Assert.Single((await ownerConnection.InvokeAsync<MemberDto[]>(nameof(GameHub.GetMembers))));
+    }
+
+    private static async Task<KnownState> GetKnown(HubConnection connection) =>
+        HubTestSupport.GetKnownState(await HubTestSupport.GetSnapshot(connection));
+
+    private static async Task<string> GetInvite(HubConnection connection)
+    {
+        var snapshot = await HubTestSupport.GetSnapshot(connection);
+        var code = snapshot.GetProperty("envelope").GetProperty("engine").GetProperty("inviteCode").GetString();
+        Assert.NotNull(code);
+        return code;
+    }
+
+    private static async Task<string> SetCapacityAndGetInvite(HubConnection connection, int capacity)
+    {
+        Assert.Null(
+            await connection.InvokeAsync<string?>(nameof(GameHub.SetMemberCount), capacity, await GetKnown(connection))
+        );
+        return await GetInvite(connection);
     }
 
     private static async Task AssertAdmitted(HubConnection first, HubConnection second)

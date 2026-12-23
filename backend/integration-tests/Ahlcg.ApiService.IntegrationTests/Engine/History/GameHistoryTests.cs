@@ -1,9 +1,13 @@
+using System.Data.Common;
 using System.Text.Json;
 using Ahlcg.ApiService.IntegrationTests.Engine.History.Helpers;
 using Ahlcg.ApiService.IntegrationTests.Fixture;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Logging.Abstractions;
+using Npgsql;
 using Tablier.Contract;
+using Tablier.Data;
 using Tablier.Engine.History;
 using static Ahlcg.ApiService.IntegrationTests.Engine.History.Helpers.TestState;
 
@@ -12,6 +16,27 @@ namespace Ahlcg.ApiService.IntegrationTests.Engine.History;
 [Collection(AppCollection.Name)]
 public class GameHistoryTests(AppFixture fixture)
 {
+    [Fact]
+    public async Task Append_TransientPrewriteFailure_DoesNotClaimMatchingExistingStep()
+    {
+        var run = await HistoryTestSetup.Begin(fixture, CreateState);
+        var previous = run.Head;
+        await run.Append(CreateStep(1));
+        var failure = new PrewriteFailure();
+        var options = new DbContextOptionsBuilder<ApplicationDbContext>()
+            .UseNpgsql(fixture.ConnectionString, postgres => postgres.EnableRetryOnFailure())
+            .AddInterceptors(failure)
+            .Options;
+        await using var db = new ApplicationDbContext(options);
+        var history = new GameHistory<TestState>(db, NullLogger<GameHistory<TestState>>.Instance);
+
+        var result = await history.Append(run.GameId, previous.Version, previous.State, CreateStep(1), choice: null);
+
+        Assert.Null(result);
+        Assert.True(failure.Failed);
+        Assert.Equal([1], await run.GetStepVersions());
+    }
+
     [Fact]
     public async Task Append_CallerTransaction_PreservesTrackedEntitiesAndRollsBackWithCaller()
     {
@@ -24,7 +49,7 @@ public class GameHistoryTests(AppFixture fixture)
         var stored = (await history.LoadCurrent(run.GameId))!;
         game.IntendedPlayersCount = 4;
 
-        var appended = await history.Append(run.GameId, stored, CreateStep(1), choice: null);
+        var appended = await history.Append(run.GameId, stored.Version, stored.State, CreateStep(1), choice: null);
 
         Assert.NotNull(appended);
         Assert.Same(transaction, db.Database.CurrentTransaction);
@@ -45,10 +70,10 @@ public class GameHistoryTests(AppFixture fixture)
         var previous = new StoredState<TestState>(version, CreateState(0));
 
         var error = await Assert.ThrowsAsync<ArgumentOutOfRangeException>(() =>
-            history.Append(Guid.NewGuid(), previous, CreateStep(1), choice: null)
+            history.Append(Guid.NewGuid(), previous.Version, previous.State, CreateStep(1), choice: null)
         );
 
-        Assert.Equal("previous", error.ParamName);
+        Assert.Equal("previousVersion", error.ParamName);
     }
 
     [Fact]
@@ -292,7 +317,8 @@ public class GameHistoryTests(AppFixture fixture)
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
             run.History.Append(
                 run.GameId,
-                run.Head,
+                run.Head.Version,
+                run.Head.State,
                 new StepResult<TestState>(CreateState(1), ["undo"]),
                 choice: null,
                 CancellationToken.None
@@ -363,8 +389,22 @@ public class GameHistoryTests(AppFixture fixture)
     {
         var run = await HistoryTestSetup.Begin(fixture, CreateState);
 
-        var first = await run.History.Append(run.GameId, run.Head, CreateStep(1), choice: null, CancellationToken.None);
-        var second = await run.History.Append(run.GameId, first!, CreateStep(2), choice: null, CancellationToken.None);
+        var first = await run.History.Append(
+            run.GameId,
+            run.Head.Version,
+            run.Head.State,
+            CreateStep(1),
+            choice: null,
+            CancellationToken.None
+        );
+        var second = await run.History.Append(
+            run.GameId,
+            first!.Version,
+            first.State,
+            CreateStep(2),
+            choice: null,
+            CancellationToken.None
+        );
 
         Assert.Equal(new StoredState<TestState>(1, CreateState(1)), first);
         Assert.Equal(new StoredState<TestState>(2, CreateState(2)), second);
@@ -377,7 +417,14 @@ public class GameHistoryTests(AppFixture fixture)
         var stale = run.Head;
         await run.AppendPlain(1, 2);
 
-        var refused = await run.History.Append(run.GameId, stale, CreateStep(9), choice: null, CancellationToken.None);
+        var refused = await run.History.Append(
+            run.GameId,
+            stale.Version,
+            stale.State,
+            CreateStep(9),
+            choice: null,
+            CancellationToken.None
+        );
 
         Assert.Null(refused);
         Assert.Equal([1, 2], await run.GetStepVersions());
@@ -394,13 +441,7 @@ public class GameHistoryTests(AppFixture fixture)
         );
 
         await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            history.Append(
-                gameId,
-                new StoredState<TestState>(0, CreateState(0)),
-                CreateStep(1),
-                choice: null,
-                CancellationToken.None
-            )
+            history.Append(gameId, 0, CreateState(0), CreateStep(1), choice: null, CancellationToken.None)
         );
         await using var db = fixture.CreateDbContext();
         Assert.False(await db.GameSteps.AnyAsync(s => s.GameId == gameId));
@@ -600,7 +641,14 @@ public class GameHistoryTests(AppFixture fixture)
                 .Select(n =>
                     HistoryTestSetup
                         .CreateHistory<TestState>(fixture)
-                        .Append(run.GameId, run.Head, CreateStep(n), choice: null, CancellationToken.None)
+                        .Append(
+                            run.GameId,
+                            run.Head.Version,
+                            run.Head.State,
+                            CreateStep(n),
+                            choice: null,
+                            CancellationToken.None
+                        )
                 )
         );
 
@@ -647,8 +695,40 @@ public class GameHistoryTests(AppFixture fixture)
         var history = new GameHistory<TestState>(db, NullLogger<GameHistory<TestState>>.Instance);
         var begun = await history.Begin(gameId, CreateState(0), CancellationToken.None);
 
-        await history.Append(gameId, begun!, CreateStep(1, checkpoint: "a"), choice: null, CancellationToken.None);
+        await history.Append(
+            gameId,
+            begun!.Version,
+            begun.State,
+            CreateStep(1, checkpoint: "a"),
+            choice: null,
+            CancellationToken.None
+        );
 
         Assert.Empty(db.ChangeTracker.Entries());
+    }
+
+    private sealed class PrewriteFailure : DbCommandInterceptor
+    {
+        public bool Failed { get; private set; }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default
+        )
+        {
+            if (!Failed)
+            {
+                Failed = true;
+                throw new PostgresException(
+                    "Injected prewrite failure.",
+                    "ERROR",
+                    "ERROR",
+                    PostgresErrorCodes.SerializationFailure
+                );
+            }
+            return ValueTask.FromResult(result);
+        }
     }
 }

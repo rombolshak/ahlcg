@@ -42,6 +42,9 @@ public sealed partial class GameSessions
 
     public GameSession? Find(Guid gameId) => _sessions.GetValueOrDefault(gameId);
 
+    internal IReadOnlyList<Guid> FindGamesForMember(string member) =>
+        _sessions.Where(entry => entry.Value.Connections.ContainsKey(member)).Select(entry => entry.Key).ToList();
+
     public int Count => _sessions.Count;
 
     public SessionChange Join(Guid gameId, string userId, string connectionId, DateTimeOffset startedAt)

@@ -20,7 +20,9 @@ internal sealed class HistoryTestCase<TState>(
     public StoredState<TState> Head { get; private set; } = head;
 
     public async Task Append(StepResult<TState> step, PlayerChoice? choice = null, CancellationToken ct = default) =>
-        Head = Assert.IsType<StoredState<TState>>(await History.Append(GameId, Head, step, choice, ct));
+        Head = Assert.IsType<StoredState<TState>>(
+            await History.Append(GameId, Head.Version, Head.State, step, choice, ct)
+        );
 
     public Task Append(
         int counter,
@@ -52,8 +54,8 @@ internal sealed class HistoryTestCase<TState>(
 
     public Task<StoredState<TState>?> LoadCurrent(CancellationToken ct = default) => History.LoadCurrent(GameId, ct);
 
-    public async Task<HistorySummary> GetSummary(CancellationToken ct = default) =>
-        Assert.IsType<HistorySummary>(await History.GetHistorySummary(GameId, Head.Version, ct));
+    public async Task<RewindSummary> GetSummary(CancellationToken ct = default) =>
+        Assert.IsType<RewindSummary>(await History.GetRewindSummary(GameId, Head.Version, ct));
 
     public Task<List<int>> GetStepVersions(CancellationToken ct = default) =>
         reader

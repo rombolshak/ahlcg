@@ -10,6 +10,8 @@ public sealed class MeteredGameConfigurator<TConfiguration, TState>(
     TimeProvider time
 ) : MeteredDecorator(metrics.RulesDuration, time), IGameConfigurator<TConfiguration, TState>
 {
+    public MemberCountLimits MemberCountLimits => inner.MemberCountLimits;
+
     public TState InitializeGame(TConfiguration configuration, IReadOnlyList<string> members, ulong seed) =>
         Measure("initialize_game", () => inner.InitializeGame(configuration, members, seed));
 }

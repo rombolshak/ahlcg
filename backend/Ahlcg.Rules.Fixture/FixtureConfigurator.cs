@@ -5,6 +5,8 @@ namespace Ahlcg.Rules.Fixture;
 
 public sealed class FixtureConfigurator : IGameConfigurator<FixtureConfiguration, FixtureState>
 {
+    public MemberCountLimits MemberCountLimits { get; } = new(1, 128);
+
     public FixtureState InitializeGame(FixtureConfiguration configuration, IReadOnlyList<string> members, ulong seed) =>
         new(
             0,

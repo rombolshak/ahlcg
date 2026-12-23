@@ -114,6 +114,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("test@test.com", "user", "P@ssw0rd"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -151,6 +152,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("test@test.com", "user", "P@ssw0rd"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -173,6 +175,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("test@test.com", "user", "P@ssw"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -193,6 +196,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("test@test.com", "user", "P@ssw"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -214,6 +218,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("new@test.com", "user", "P@ssw0rd"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -242,6 +247,7 @@ public class AuthEndpointsTests
             ExhaustedLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("new@test.com", "user", "P@ssw0rd"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -264,6 +270,7 @@ public class AuthEndpointsTests
             ExhaustedLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("test@test.com", "user", "P@ssw0rd"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -286,6 +293,7 @@ public class AuthEndpointsTests
             ExhaustedLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("email@contoso.co", "user", "P@ssw0rd"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -308,6 +316,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("new@test.com", "user", "P@ssw"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -328,6 +337,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("email@contoso.co", "user", "P@ssw0rd"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -362,6 +372,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("email@contoso.co", "user", "P@ssw"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -385,6 +396,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("bad_mail", "user", "P@ssw0rd"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -408,6 +420,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("test@test.com", "user", "P@ssw0rd"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -433,6 +446,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("new@test.com", "user", "P@ssw0rd"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -460,6 +474,7 @@ public class AuthEndpointsTests
             PermissiveLimiter(),
             NewHttpContext(),
             new AuthEndpoints.RegisterRequest("test@test.com", "user", "P@ssw0rd"),
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -548,6 +563,7 @@ public class AuthEndpointsTests
             AnonymousPrincipal1,
             userManager.Object,
             signInManager.Object,
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -565,6 +581,7 @@ public class AuthEndpointsTests
             PermanentPrincipal,
             userManager.Object,
             signInManager.Object,
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
@@ -582,11 +599,21 @@ public class AuthEndpointsTests
             NotAuthenticatedPrincipal,
             userManager.Object,
             signInManager.Object,
+            CreateAccountDeletion(),
             NullLogger<AppUser>.Instance
         );
 
         userManager.Verify(manager => manager.DeleteAsync(It.IsAny<AppUser>()), Times.Never);
         signInManager.Verify(manager => manager.SignOutAsync());
+    }
+
+    private static IAnonymousAccountDeletion CreateAccountDeletion()
+    {
+        var deletion = new Mock<IAnonymousAccountDeletion>();
+        deletion
+            .Setup(d => d.Delete(It.IsAny<UserManager<AppUser>>(), It.IsAny<AppUser>()))
+            .Returns((UserManager<AppUser> manager, AppUser user) => manager.DeleteAsync(user));
+        return deletion.Object;
     }
 
     private static Mock<UserManager<AppUser>> GetMockUserManager()

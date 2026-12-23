@@ -11,7 +11,8 @@ internal interface IGameHistory<TState>
     /// <summary>Returns null only for a stale or concurrently committed append; the caller may reload and retry.</summary>
     Task<StoredState<TState>?> Append(
         Guid gameId,
-        StoredState<TState> previous,
+        int previousVersion,
+        TState previousState,
         StepResult<TState> result,
         PlayerChoice? choice,
         CancellationToken ct = default
@@ -19,6 +20,17 @@ internal interface IGameHistory<TState>
 
     /// <summary>Returns null only when no history has been initialized.</summary>
     Task<StoredState<TState>?> LoadCurrent(Guid gameId, CancellationToken ct = default);
+
+    Task<int?> GetHead(Guid gameId, CancellationToken ct = default);
+
+    Task<bool> IsAppendCommitted(
+        Guid gameId,
+        int previousVersion,
+        TState previousState,
+        StepResult<TState> result,
+        PlayerChoice? choice,
+        CancellationToken ct = default
+    );
 
     Task<StoredState<TState>> LoadAt(Guid gameId, int version, CancellationToken ct = default);
 
@@ -29,7 +41,7 @@ internal interface IGameHistory<TState>
         CancellationToken ct = default
     );
 
-    Task<HistorySummary> GetHistorySummary(Guid gameId, int version, CancellationToken ct = default);
+    Task<RewindSummary> GetRewindSummary(Guid gameId, int version, CancellationToken ct = default);
 
     Task<IReadOnlySet<string>> GetActorsForRange(
         Guid gameId,

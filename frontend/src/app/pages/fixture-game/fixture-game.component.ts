@@ -61,9 +61,11 @@ export class FixtureGameComponent implements OnInit, OnDestroy {
   });
 
   private readonly othersKey = computed(() => {
-    const view = this.store.viewModel();
-    return view
-      ? Object.keys(view.others)
+    const slots = this.store.members();
+    return this.store.status() === 'ready'
+      ? slots
+          .map(slot => slot.userId)
+          .filter((id): id is string => id !== null)
           .toSorted((a, b) => a.localeCompare(b))
           .join(',')
       : undefined;
@@ -117,7 +119,7 @@ export class FixtureGameComponent implements OnInit, OnDestroy {
     return waiting.length > 0 ? `Waiting for ${waiting.join(', ')}` : 'Resolving…';
   });
 
-  private readonly memberCount = computed(() => Object.keys(this.store.viewModel()?.others ?? {}).length + 1);
+  private readonly memberCount = computed(() => this.store.members().filter(member => member.userId !== null).length);
 
   protected readonly changingSeats = signal(false);
 
@@ -131,7 +133,7 @@ export class FixtureGameComponent implements OnInit, OnDestroy {
 
   private setSeats(count: number): void {
     this.changingSeats.set(true);
-    this.connection
+    this.store
       .setMembersCount(count)
       .pipe(
         finalize(() => {

@@ -1,7 +1,7 @@
 import { provideZonelessChangeDetection, signal } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { InputManagerService } from '@core/input-manager.service';
-import { GameConnectionService, GameConnectionState, GameMember, MemberState, MemberStateEvent } from '@features/games/session/game-connection.service';
+import { GameConnectionService, GameConnectionState, GameMember, MemberSnapshot, MemberStateEvent } from '@features/games/session/game-connection.service';
 import { getTranslocoModule } from '@testing/transloco.testing';
 import { NEVER, of, Subject } from 'rxjs';
 import { vi } from 'vitest';
@@ -20,16 +20,21 @@ const view: FixtureView = {
   ],
 };
 
-const offered: MemberState['actions'] = {
+const offered: MemberSnapshot['actions'] = {
   'shared:inc': [{ op: 'replace', path: '/shared', value: 4 }],
   reveal: [{ op: 'replace', path: '/revealed', value: 1 }],
 };
 
-const memberState = (memberView: FixtureView, actions: MemberState['actions'] = {}): MemberState => ({ version: 1, view: memberView, actions });
+const memberState = (memberView: FixtureView, actions: MemberSnapshot['actions'] = {}) => ({ view: memberView, actions });
+type TestEvent =
+  | { kind: 'reset'; state: ReturnType<typeof memberState> | null }
+  | { kind: 'change'; change: { version: number; viewPatch: import('rfc6902').Operation[]; actions: MemberSnapshot['actions'] } };
+const syncId = '00000000-0000-7000-8000-000000000001';
 
 describe('FixtureGameComponent', () => {
   let fixture: ComponentFixture<FixtureGameComponent>;
   let events: Subject<MemberStateEvent>;
+  let snapshot: MemberSnapshot | null;
   let state: ReturnType<typeof signal<GameConnectionState>>;
   let inviteCode: ReturnType<typeof signal<string | null>>;
   let connect: ReturnType<typeof vi.fn>;
@@ -43,13 +48,49 @@ describe('FixtureGameComponent', () => {
   const text = (testId: string) => element(testId)?.textContent.trim();
   const has = (testId: string) => element(testId) !== null;
 
-  const emit = async (event: MemberStateEvent) => {
-    events.next(event);
+  const emit = async (event: TestEvent) => {
+    if (event.kind === 'reset') {
+      snapshot =
+        event.state === null
+          ? null
+          : {
+              envelope: {
+                syncId,
+                version: 1,
+                game: event.state.view,
+                engine: {
+                  gameVersion: 1,
+                  inviteCode: inviteCode(),
+                  members: [{ userId: 'self', isOnline: true }, ...Object.keys(event.state.view.others).map(userId => ({ userId, isOnline: true }))],
+                  rewindTargets: {},
+                },
+              },
+              actions: event.state.actions,
+            };
+      events.next({ kind: 'sync', reason: 'connect' });
+    } else {
+      events.next({
+        kind: 'change',
+        change: {
+          syncId,
+          version: event.change.version,
+          enginePatch: [
+            { op: 'replace', path: '/gameVersion', value: event.change.version },
+            ...(event.change.viewPatch.some(patch => patch.path === '/others/user-3')
+              ? [{ op: 'add' as const, path: '/members/-', value: { userId: 'user-3', isOnline: true } }]
+              : []),
+          ],
+          gamePatch: event.change.viewPatch,
+          actions: event.change.actions,
+        },
+      });
+    }
     await fixture.whenStable();
   };
 
   beforeEach(async () => {
     events = new Subject<MemberStateEvent>();
+    snapshot = null;
     state = signal<GameConnectionState>({ status: 'connected' });
     inviteCode = signal<string | null>(null);
     connect = vi.fn();
@@ -57,7 +98,7 @@ describe('FixtureGameComponent', () => {
     registerGlobal = vi.fn();
     execute = vi.fn().mockReturnValue(NEVER);
     setMembersCount = vi.fn().mockReturnValue(of(undefined));
-    members = vi.fn().mockReturnValue(of<GameMember[]>([{ userId: 'user-2', userName: 'Roland', isAnonymous: false, isOnline: true }]));
+    members = vi.fn().mockReturnValue(of<GameMember[]>([{ userId: 'user-2', userName: 'Roland', isAnonymous: false }]));
 
     await TestBed.configureTestingModule({
       imports: [FixtureGameComponent, getTranslocoModule()],
@@ -65,7 +106,7 @@ describe('FixtureGameComponent', () => {
         provideZonelessChangeDetection(),
         {
           provide: GameConnectionService,
-          useValue: { state, inviteCode, connect, disconnect, execute, members, setMembersCount, memberStateEvents: events.asObservable() },
+          useValue: { state, connect, disconnect, execute, members, setMembersCount, getState: () => of(snapshot), memberStateEvents: events.asObservable() },
         },
         { provide: InputManagerService, useValue: { registerGlobal } },
       ],
@@ -135,7 +176,7 @@ describe('FixtureGameComponent', () => {
   });
 
   it('should fall back to the anonymous label when the member has no name', async () => {
-    members.mockReturnValue(of<GameMember[]>([{ userId: 'user-2', userName: null, isAnonymous: true, isOnline: true }]));
+    members.mockReturnValue(of<GameMember[]>([{ userId: 'user-2', userName: null, isAnonymous: true }]));
 
     await emit({ kind: 'reset', state: memberState(view) });
 
@@ -154,7 +195,7 @@ describe('FixtureGameComponent', () => {
     await emit({ kind: 'reset', state: memberState(view) });
     state.set({ status: 'connecting' });
     await fixture.whenStable();
-    members.mockReturnValue(of<GameMember[]>([{ userId: 'user-2', userName: 'Daisy', isAnonymous: false, isOnline: true }]));
+    members.mockReturnValue(of<GameMember[]>([{ userId: 'user-2', userName: 'Daisy', isAnonymous: false }]));
 
     state.set({ status: 'connected' });
     await fixture.whenStable();
@@ -179,7 +220,7 @@ describe('FixtureGameComponent', () => {
     await emit({ kind: 'reset', state: memberState(view) });
     members.mockReturnValue(NEVER);
 
-    events.next({ kind: 'change', change: { version: 2, viewPatch: [{ op: 'add', path: '/others/user-3', value: 'Zero' }], actions: {} } });
+    void emit({ kind: 'change', change: { version: 2, viewPatch: [{ op: 'add', path: '/others/user-3', value: 'Zero' }], actions: {} } });
     TestBed.tick();
 
     const labels = Array.from((fixture.nativeElement as HTMLElement).querySelectorAll('[data-testId=other-label]')).map(label => label.textContent.trim());
@@ -237,7 +278,7 @@ describe('FixtureGameComponent', () => {
       (element('open-seat') as HTMLButtonElement).click();
 
       // then
-      expect(setMembersCount).toHaveBeenCalledWith(3);
+      expect(setMembersCount).toHaveBeenCalledWith(3, { syncId, version: 1, gameVersion: 1 });
     });
 
     it('should close the open seats down to the current members', async () => {
@@ -249,7 +290,7 @@ describe('FixtureGameComponent', () => {
       (element('close-seats') as HTMLButtonElement).click();
 
       // then
-      expect(setMembersCount).toHaveBeenCalledWith(2);
+      expect(setMembersCount).toHaveBeenCalledWith(2, { syncId, version: 1, gameVersion: 1 });
       expect(has('open-seat')).toBe(false);
     });
 
@@ -286,7 +327,7 @@ describe('FixtureGameComponent', () => {
       button('shared-inc').click();
       await fixture.whenStable();
 
-      expect(execute).toHaveBeenCalledWith('shared:inc');
+      expect(execute).toHaveBeenCalledWith('shared:inc', { syncId, version: 1, gameVersion: 1 });
       expect(text('shared')).toBe('4');
     });
 
