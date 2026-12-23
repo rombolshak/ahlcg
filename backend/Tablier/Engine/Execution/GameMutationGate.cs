@@ -5,7 +5,7 @@ namespace Tablier.Engine.Execution;
 
 internal sealed partial class GameMutationGate(GameSessions sessions, ILogger<GameMutationGate> logger)
 {
-    private readonly Dictionary<(Guid GameId, string? OwnerId), MutationGate> _mutationGates = [];
+    private readonly Dictionary<(Guid GameId, string? UserId), MutationGate> _mutationGates = [];
     private readonly Lock _mutationGatesLock = new();
 
     internal Task<T> RunIfAdmitted<T>(
@@ -35,14 +35,14 @@ internal sealed partial class GameMutationGate(GameSessions sessions, ILogger<Ga
     internal Task<TResult> Run<TResult>(Guid gameId, Func<Task<TResult>> operation, CancellationToken ct = default) =>
         Run((gameId, null), operation, ct);
 
-    internal Task<TResult> RunForOwner<TResult>(
-        string ownerId,
+    internal Task<TResult> RunForUser<TResult>(
+        string userId,
         Func<Task<TResult>> operation,
         CancellationToken ct = default
-    ) => Run((Guid.Empty, ownerId), operation, ct);
+    ) => Run((Guid.Empty, userId), operation, ct);
 
     private async Task<TResult> Run<TResult>(
-        (Guid GameId, string? OwnerId) key,
+        (Guid GameId, string? UserId) key,
         Func<Task<TResult>> operation,
         CancellationToken ct
     )

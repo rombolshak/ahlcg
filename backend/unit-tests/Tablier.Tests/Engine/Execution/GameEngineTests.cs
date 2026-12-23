@@ -1275,6 +1275,7 @@ public class GameEngineTests
             db,
             hub,
             sessions,
+            new GameMemberRevocation(sessions, hub, TimeProvider.System, NullLogger<GameMemberRevocation>.Instance),
             TimeProvider.System,
             gameplay,
             envelopes,

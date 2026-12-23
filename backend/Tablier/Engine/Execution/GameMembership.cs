@@ -21,6 +21,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
     ApplicationDbContext db,
     IHubContext<GameHub, IGameClient> hub,
     GameSessions sessions,
+    GameMemberRevocation revocation,
     TimeProvider timeProvider,
     GameGameplay<TConfiguration, TState, TView> gameplay,
     GameEnvelopeCoordinator<TConfiguration, TState, TView> envelopes,
@@ -33,7 +34,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         string idempotencyKey,
         JsonElement configuration,
         CancellationToken ct = default
-    ) => mutationGate.RunForOwner(owner, () => CreateCore(owner, idempotencyKey, configuration, ct), ct);
+    ) => mutationGate.RunForUser(owner, () => CreateCore(owner, idempotencyKey, configuration, ct), ct);
 
     public async Task<JoinGameResult> Join(string member, string code, CancellationToken ct = default)
     {
@@ -45,55 +46,69 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
             return new JoinGameResult.UnusableInvite();
         }
 
-        return await mutationGate.Run(gameId.Value, () => JoinCore(gameId.Value, normalizedCode!, member, ct), ct);
+        return await mutationGate.RunForUser(
+            member,
+            () => mutationGate.Run(gameId.Value, () => JoinCore(gameId.Value, normalizedCode!, member, ct), ct),
+            ct
+        );
     }
 
     public Task<bool> Connect(GameConnection connection, Action abort, CancellationToken ct = default) =>
-        mutationGate.Run(
-            connection.GameId,
-            async () =>
-            {
-                var game = await db
-                    .Games.AsNoTracking()
-                    .Where(g => g.Id == connection.GameId && g.Members.Any(m => m.UserId == connection.UserId))
-                    .Select(g => new { g.IntendedPlayersCount, MemberCount = g.Members.Count })
-                    .SingleOrDefaultAsync(ct);
-                if (game is null)
-                {
-                    LogAdmissionRefused(logger, connection.GameId, connection.UserId);
-                    return false;
-                }
-                var before = await envelopes.Load(connection.GameId, knownState: null, ct);
-                if (!sessions.Admit(connection, abort))
-                {
-                    LogAlreadyConnected(logger, connection.GameId, connection.UserId);
-                    return true;
-                }
-                sessions.Join(connection.GameId, connection.UserId, connection.ConnectionId, timeProvider.GetUtcNow());
-                try
-                {
-                    await hub.Groups.AddToGroupAsync(connection.ConnectionId, connection.GameId.ToString(), ct);
-                    await hub.Groups.AddToGroupAsync(
-                        connection.ConnectionId,
-                        GameHub.GetMemberGroupName(connection.GameId, connection.UserId),
-                        ct
-                    );
-                    var session = sessions.SyncInviteCode(
-                        connection.GameId,
-                        game.MemberCount,
-                        game.IntendedPlayersCount
-                    );
-                    await ReconcileEnvelope(connection.GameId, before, before.ApplySession(session));
-                }
-                catch
-                {
-                    RollbackAdmission(connection, out _);
-                    abort();
-                    throw;
-                }
-                LogMemberConnected(logger, connection.GameId, connection.UserId);
-                return true;
-            },
+        mutationGate.RunForUser(
+            connection.UserId,
+            () =>
+                mutationGate.Run(
+                    connection.GameId,
+                    async () =>
+                    {
+                        var game = await db
+                            .Games.AsNoTracking()
+                            .Where(g => g.Id == connection.GameId && g.Members.Any(m => m.UserId == connection.UserId))
+                            .Select(g => new { g.IntendedPlayersCount, MemberCount = g.Members.Count })
+                            .SingleOrDefaultAsync(ct);
+                        if (game is null)
+                        {
+                            LogAdmissionRefused(logger, connection.GameId, connection.UserId);
+                            return false;
+                        }
+                        var before = await envelopes.Load(connection.GameId, knownState: null, ct);
+                        if (!sessions.Admit(connection, abort))
+                        {
+                            LogAlreadyConnected(logger, connection.GameId, connection.UserId);
+                            return true;
+                        }
+                        sessions.Join(
+                            connection.GameId,
+                            connection.UserId,
+                            connection.ConnectionId,
+                            timeProvider.GetUtcNow()
+                        );
+                        try
+                        {
+                            await hub.Groups.AddToGroupAsync(connection.ConnectionId, connection.GameId.ToString(), ct);
+                            await hub.Groups.AddToGroupAsync(
+                                connection.ConnectionId,
+                                GameHub.GetMemberGroupName(connection.GameId, connection.UserId),
+                                ct
+                            );
+                            var session = sessions.SyncInviteCode(
+                                connection.GameId,
+                                game.MemberCount,
+                                game.IntendedPlayersCount
+                            );
+                            await ReconcileEnvelope(connection.GameId, before, before.ApplySession(session));
+                        }
+                        catch
+                        {
+                            RollbackAdmission(connection, out _);
+                            abort();
+                            throw;
+                        }
+                        LogMemberConnected(logger, connection.GameId, connection.UserId);
+                        return true;
+                    },
+                    ct
+                ),
             ct
         );
 
@@ -220,10 +235,15 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
         KnownState knownState,
         CancellationToken ct = default
     ) =>
-        mutationGate.RunIfAdmitted(
-            connection,
-            () => RemoveMemberCore(connection, member, knownState, ct),
-            refusal: MemberCommandRefusal.NotAMember,
+        mutationGate.RunForUser(
+            member,
+            () =>
+                mutationGate.RunIfAdmitted(
+                    connection,
+                    () => RemoveMemberCore(connection, member, knownState, ct),
+                    refusal: MemberCommandRefusal.NotAMember,
+                    ct
+                ),
             ct
         );
 
@@ -588,6 +608,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
                 {
                     envelopes.Invalidate(gameId);
                     LogMutationUnverified(logger, gameId, operation);
+                    await envelopes.RequestReset(gameId);
                 }
             }
             throw;
@@ -654,7 +675,7 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
     private async Task PublishCommittedRemoval(Guid gameId, string member, RemovalOutcome outcome)
     {
         var game = outcome.Game!;
-        await RevokeMember(gameId, member);
+        await revocation.Revoke(gameId, member);
         var session = sessions.RotateInviteCode(
             gameId,
             outcome.VerifiedMembers?.Count ?? game.Members.Count,
@@ -797,51 +818,6 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
             : null;
     }
 
-    private async Task<bool> RevokeMember(Guid gameId, string member)
-    {
-        var session = sessions.Find(gameId);
-        if (session is null || !session.Connections.TryGetValue(member, out var ids))
-            return false;
-        try
-        {
-            await hub.Clients.Group(GameHub.GetMemberGroupName(gameId, member)).Exit(ExitReason.NotAMember);
-        }
-        catch (Exception error)
-        {
-            LogTransportFailure(logger, gameId, member, "Exit", error);
-        }
-        foreach (var id in ids)
-            await RevokeConnection(new GameConnection(gameId, member, id));
-        return true;
-    }
-
-    private async Task RevokeConnection(GameConnection connection)
-    {
-        sessions.Revoke(connection, out var abort);
-        sessions.Leave(connection.GameId, connection.UserId, connection.ConnectionId, timeProvider.GetUtcNow());
-        var gameRemoved = await RemoveFromGroup(connection, connection.GameId.ToString());
-        var memberRemoved = await RemoveFromGroup(
-            connection,
-            GameHub.GetMemberGroupName(connection.GameId, connection.UserId)
-        );
-        if (!gameRemoved || !memberRemoved)
-            abort?.Invoke();
-    }
-
-    private async Task<bool> RemoveFromGroup(GameConnection connection, string group)
-    {
-        try
-        {
-            await hub.Groups.RemoveFromGroupAsync(connection.ConnectionId, group);
-            return true;
-        }
-        catch (Exception error)
-        {
-            LogTransportFailure(logger, connection.GameId, connection.UserId, "RemoveGroup", error);
-            return false;
-        }
-    }
-
     [LoggerMessage(LogLevel.Information, "Configuration refused: it is not readable")]
     private static partial void LogConfigurationRefusedUnreadable(ILogger logger);
 
@@ -895,15 +871,6 @@ internal sealed partial class GameMembership<TConfiguration, TState, TView>(
 
     [LoggerMessage(LogLevel.Information, "Game {GameId} user {UserId}: LastMember")]
     private static partial void LogRemovalRefusedLastMember(ILogger logger, Guid gameId, string userId);
-
-    [LoggerMessage(LogLevel.Warning, "Transport operation {Operation} failed for user {UserId} in game {GameId}")]
-    private static partial void LogTransportFailure(
-        ILogger logger,
-        Guid gameId,
-        string userId,
-        string operation,
-        Exception error
-    );
 
     [LoggerMessage(LogLevel.Debug, "Creation replay for game {GameId} preserved history at version {Version}")]
     private static partial void LogHistoryAlreadyAdvanced(ILogger logger, Guid gameId, int version);

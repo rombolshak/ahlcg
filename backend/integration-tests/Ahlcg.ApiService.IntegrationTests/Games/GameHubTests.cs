@@ -263,13 +263,29 @@ public class GameHubTests(AppFixture fixture)
         var guestId = await HubTestSupport.LoginAnonymously(fixture, guest);
         (await guest.PostAsJsonAsync("/games/join", new GameEndpoints.JoinGameRequest(code))).EnsureSuccessStatusCode();
         await using var guestConnection = HubTestSupport.BuildConnection(fixture, guestCookies, $"gameId={gameId}");
+        var exited = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        guestConnection.On<string>(nameof(IGameClient.Exit), reason => exited.TrySetResult(reason));
         await guestConnection.StartAsync();
         Assert.NotNull(await guestConnection.InvokeAsync<MemberDto[]?>(nameof(GameHub.GetMembers)));
+        var guestSnapshot = await HubTestSupport.GetSnapshot(guestConnection);
+        Assert.Equal(1, HubTestSupport.GetKnownState(guestSnapshot).GameVersion);
+        var known = await GetKnown(ownerConnection);
+        var reset = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+        ownerConnection.On(nameof(IGameClient.ResetRequired), () => reset.TrySetResult(true));
         await using var before = fixture.CreateDbContext();
         var stepCount = await before.GameSteps.CountAsync(s => s.GameId == gameId);
 
         (await guest.PostAsync("/auth/logout", content: null)).EnsureSuccessStatusCode();
 
+        Assert.Equal("NotAMember", await HubTestSupport.AwaitWithTimeout(exited.Task));
+        Assert.Null(
+            await guestConnection.InvokeAsync<System.Text.Json.JsonElement?>(nameof(GameHub.GetState), (object?)null)
+        );
+        Assert.Equal(-1, await guestConnection.InvokeAsync<int>(nameof(GameHub.Execute), "shared:inc", known));
+        Assert.True(await HubTestSupport.AwaitWithTimeout(reset.Task));
+        var recovered = await HubTestSupport.GetSnapshot(ownerConnection);
+        var members = recovered.GetProperty("envelope").GetProperty("engine").GetProperty("members").EnumerateArray();
+        Assert.DoesNotContain(members, slot => slot.GetProperty("userId").GetString() == guestId);
         Assert.Null(await guestConnection.InvokeAsync<MemberDto[]?>(nameof(GameHub.GetMembers)));
         Assert.Equal(
             "NotAMember",

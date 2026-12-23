@@ -87,6 +87,7 @@ public class GameMembershipTests(AppFixture fixture)
         await using var run = await StartGame();
         var before = await run.GetSnapshot(run.Connection);
         Assert.NotNull(before);
+        var resets = run.Clients.Resets;
         run.Failure.FailAfterCommit = true;
         run.Failure.AfterCommit = () =>
         {
@@ -95,6 +96,7 @@ public class GameMembershipTests(AppFixture fixture)
         };
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => run.Engine.Join(run.Joiner, run.Code));
+        Assert.Equal(resets + 1, run.Clients.Resets);
         run.Commands.RejectReads = false;
         var restored = await run.GetSnapshot(run.Connection);
 
@@ -115,6 +117,7 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.IsType<JoinGameResult.Joined>((await run.Engine.Join(run.Joiner, run.Code)).Value);
         var before = await run.GetSnapshot(run.Connection);
         Assert.NotNull(before);
+        var resets = run.Clients.Resets;
         run.Failure.FailAfterCommit = true;
         run.Failure.AfterCommit = () =>
         {
@@ -123,6 +126,7 @@ public class GameMembershipTests(AppFixture fixture)
         };
 
         await Assert.ThrowsAsync<InvalidOperationException>(() => run.RemoveMember(run.Connection, run.Joiner));
+        Assert.Equal(resets + 1, run.Clients.Resets);
         run.Commands.RejectReads = false;
         var restored = await run.GetSnapshot(run.Connection);
 
@@ -593,6 +597,7 @@ public class GameMembershipTests(AppFixture fixture)
             db,
             hub,
             sessions,
+            new GameMemberRevocation(sessions, hub, TimeProvider.System, NullLogger<GameMemberRevocation>.Instance),
             TimeProvider.System,
             gameplay,
             envelopes,
@@ -724,6 +729,7 @@ public class GameMembershipTests(AppFixture fixture)
     {
         public int StateChanges { get; set; }
         public int Exits { get; set; }
+        public int Resets { get; set; }
         public List<string> Events { get; } = [];
         public Func<Task>? BeforeExit { get; set; }
         public IGameClient All => inner.All;
@@ -756,7 +762,11 @@ public class GameMembershipTests(AppFixture fixture)
             return inner.EnvelopeChanged(delta);
         }
 
-        public Task ResetRequired() => inner.ResetRequired();
+        public Task ResetRequired()
+        {
+            recording.Resets++;
+            return inner.ResetRequired();
+        }
 
         public async Task Exit(ExitReason reason)
         {

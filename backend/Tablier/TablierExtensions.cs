@@ -44,6 +44,7 @@ public static class TablierExtensions
             .AddHubInstrumentation()
             .AddJsonProtocol(o => o.PayloadSerializerOptions.Converters.Add(new JsonStringEnumConverter()));
         builder.Services.AddSingleton<GameSessions>();
+        builder.Services.AddSingleton<GameMemberRevocation>();
         builder.Services.AddSingleton<GameMutationGate>();
         builder.Services.AddSingleton<GameEnvelopeRecovery>();
         builder.Services.AddScoped<IAnonymousAccountDeletion, AnonymousAccountDeletion>();
