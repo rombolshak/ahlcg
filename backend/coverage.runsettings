@@ -30,6 +30,7 @@
                 <ModulePath>.*[\\/]Tablier\.dll$</ModulePath>
                 <ModulePath>.*[\\/]Tablier\.Data\.dll$</ModulePath>
                 <ModulePath>.*[\\/]Tablier\.Contract\.dll$</ModulePath>
+                <ModulePath>.*[\\/]Ahlcg\.Rules\.Fixture\.dll$</ModulePath>
               </Include>
             </ModulePaths>
             <CollectFromChildProcesses>True</CollectFromChildProcesses>

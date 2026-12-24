@@ -13,7 +13,12 @@ public sealed class FixtureViewProjector : IGameViewProjector<FixtureState, Fixt
                 .Secrets.Where(secret => secret.Key != member)
                 .ToDictionary(secret => secret.Key, secret => SignOf(secret.Value)),
             state.Journal,
-            FixtureStateProcessor.GetActingMembers(state).Order(StringComparer.Ordinal).ToList()
+            FixtureStateProcessor.GetActingMembers(state).Order(StringComparer.Ordinal).ToList(),
+            state.Round,
+            state.TurnOwnerId,
+            state.ActionsRemaining,
+            state.DelegatedPlayerId,
+            state.Scores
         );
 
     private static SecretSign SignOf(int value) =>

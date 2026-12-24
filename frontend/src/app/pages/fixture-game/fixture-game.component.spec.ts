@@ -13,6 +13,11 @@ const view: FixtureView = {
   revealed: null,
   ownSecret: 7,
   actingPlayers: [],
+  round: 1,
+  turnOwnerId: 'user-1',
+  actionsRemaining: 3,
+  delegatedPlayerId: null,
+  scores: {},
   others: { 'user-2': 'Positive' },
   journal: [
     { key: 'fixture.revealed', parameters: { value: 4 } },

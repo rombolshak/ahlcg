@@ -52,14 +52,17 @@ public class GameMembershipTests(AppFixture fixture)
         var result = await run.Engine.Join(run.Joiner, run.Code);
 
         Assert.IsType<JoinGameResult.Joined>(result.Value);
-        Assert.Equal(attemptsBeforeJoin + 2, run.Failure.CommitAttempts);
+        Assert.Equal(attemptsBeforeJoin + 3, run.Failure.CommitAttempts);
         await using var reader = fixture.CreateDbContext();
         Assert.Single(
             await reader.GameMembers.Where(m => m.GameId == run.GameId && m.UserId == run.Joiner).ToListAsync()
         );
-        var step = await reader.GameSteps.SingleAsync(s => s.GameId == run.GameId);
-        Assert.True(step.IsIrreversible);
-        Assert.Equal(1, step.Version);
+        var steps = await reader.GameSteps.Where(s => s.GameId == run.GameId).OrderBy(s => s.Version).ToListAsync();
+        Assert.Equal([1, 2], steps.Select(step => step.Version));
+        Assert.True(steps[0].IsIrreversible);
+        Assert.Empty(steps[0].Checkpoints);
+        Assert.False(steps[1].IsIrreversible);
+        Assert.Equal([$"turn:{run.Connection.UserId}"], steps[1].Checkpoints);
         Assert.Null(run.Sessions.Find(run.GameId)!.InviteCode);
     }
 
@@ -73,7 +76,7 @@ public class GameMembershipTests(AppFixture fixture)
 
         Assert.IsType<JoinGameResult.Joined>(result.Value);
         await using var reader = fixture.CreateDbContext();
-        Assert.Single(await reader.GameSteps.Where(step => step.GameId == run.GameId).ToListAsync());
+        Assert.Equal(2, await reader.GameSteps.CountAsync(step => step.GameId == run.GameId));
         Assert.Single(
             await reader
                 .GameMembers.Where(member => member.GameId == run.GameId && member.UserId == run.Joiner)
@@ -103,7 +106,7 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.NotNull(restored);
         Assert.NotEqual(before.Envelope.SyncId, restored.Envelope.SyncId);
         Assert.Contains(restored.Envelope.Engine.Members, slot => slot.UserId == run.Joiner);
-        Assert.Equal(1, restored.Envelope.Engine.GameVersion);
+        Assert.Equal(2, restored.Envelope.Engine.GameVersion);
         Assert.Null(restored.Envelope.Engine.InviteCode);
     }
 
@@ -133,7 +136,7 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.NotNull(restored);
         Assert.NotEqual(before.Envelope.SyncId, restored.Envelope.SyncId);
         Assert.DoesNotContain(restored.Envelope.Engine.Members, slot => slot.UserId == run.Joiner);
-        Assert.Equal(2, restored.Envelope.Engine.GameVersion);
+        Assert.Equal(3, restored.Envelope.Engine.GameVersion);
         Assert.NotNull(restored.Envelope.Engine.InviteCode);
         Assert.Equal(before.Envelope.Engine.InviteCode, restored.Envelope.Engine.InviteCode);
     }
@@ -156,6 +159,11 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.True(run.Commands.VerificationSnapshotRead);
         Assert.Equal(1, run.Clients.StateChanges);
         Assert.True(run.Cache.Removals > 0);
+        await using var reader = fixture.CreateDbContext();
+        var step = await reader.GameSteps.SingleAsync(s => s.GameId == run.GameId);
+        Assert.Equal(1, step.Version);
+        Assert.True(step.IsIrreversible);
+        Assert.Empty(step.Checkpoints);
     }
 
     [Fact]
@@ -168,7 +176,7 @@ public class GameMembershipTests(AppFixture fixture)
 
         Assert.IsType<JoinGameResult.Joined>(result.Value);
         await using var reader = fixture.CreateDbContext();
-        Assert.Single(await reader.GameSteps.Where(step => step.GameId == run.GameId).ToListAsync());
+        Assert.Equal(2, await reader.GameSteps.CountAsync(step => step.GameId == run.GameId));
         Assert.True(run.Cache.Removals > 0);
     }
 
@@ -192,11 +200,11 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.Null(await run.Engine.RemoveMember(run.Connection, run.Joiner, knownState));
 
         await using var reader = fixture.CreateDbContext();
-        Assert.Equal(2, await reader.GameSteps.CountAsync(step => step.GameId == run.GameId));
+        Assert.Equal(3, await reader.GameSteps.CountAsync(step => step.GameId == run.GameId));
         run.Commands.Commands.Clear();
         var restored = await run.GetSnapshot(run.Connection);
         Assert.NotNull(restored);
-        Assert.Equal(2, restored.Envelope.Engine.GameVersion);
+        Assert.Equal(3, restored.Envelope.Engine.GameVersion);
         Assert.Empty(run.Commands.Commands);
     }
 
@@ -205,7 +213,7 @@ public class GameMembershipTests(AppFixture fixture)
     {
         await using var run = await StartGame();
         Assert.IsType<JoinGameResult.Joined>((await run.Engine.Join(run.Joiner, run.Code)).Value);
-        Assert.Equal(["write", "state"], run.Clients.Events);
+        Assert.Equal(["write", "state", "write", "state", "state"], run.Clients.Events);
         Assert.False(run.Cache.WroteInsideTransaction);
 
         var snapshot = await run.GetSnapshot(run.Connection);
@@ -234,7 +242,7 @@ public class GameMembershipTests(AppFixture fixture)
 
         var restored = await run.Cache.Read(run.GameId);
         Assert.NotNull(restored);
-        Assert.Equal(0, restored.Engine.GameVersion);
+        Assert.Equal(1, restored.Engine.GameVersion);
     }
 
     [Fact]
@@ -254,17 +262,17 @@ public class GameMembershipTests(AppFixture fixture)
         Assert.NotNull(rebuilt);
         Assert.NotEqual(first.SyncId, rebuilt.SyncId);
 
-        Assert.Equal(1, await run.Execute(run.Connection, FixtureActions.SharedIncrement));
         Assert.Equal(2, await run.Execute(run.Connection, FixtureActions.SharedIncrement));
+        Assert.Equal(3, await run.Execute(run.Connection, FixtureActions.SharedIncrement));
         var history = new GameHistory<FixtureState>(run.Db, NullLogger<GameHistory<FixtureState>>.Instance);
-        await history.Rewind(run.GameId, expectedVersion: 2, targetVersion: 1);
+        await history.Rewind(run.GameId, expectedVersion: 3, targetVersion: 2);
         await run.Cache.Remove(run.GameId);
         Assert.NotNull(await run.GetSnapshot(run.Connection));
         var rewound = await run.Cache.Read(run.GameId);
-        var summary = await history.GetRewindSummary(run.GameId, version: 3);
+        var summary = await history.GetRewindSummary(run.GameId, version: 4);
         Assert.NotNull(rewound);
         Assert.NotEqual(rebuilt.SyncId, rewound.SyncId);
-        Assert.Equal(3, rewound.Engine.GameVersion);
+        Assert.Equal(4, rewound.Engine.GameVersion);
         Assert.Equal(1, rewound.Game.Shared);
         Assert.Equal(summary.LastAction, rewound.Engine.Rewind.LastAction);
         Assert.Equal(summary.Checkpoints, rewound.Engine.Rewind.Checkpoints);
@@ -309,7 +317,7 @@ public class GameMembershipTests(AppFixture fixture)
             2,
             await reader.Games.Where(g => g.Id == run.GameId).Select(g => g.IntendedPlayersCount).SingleAsync()
         );
-        Assert.Single(await reader.GameSteps.Where(s => s.GameId == run.GameId).ToListAsync());
+        Assert.Equal(2, await reader.GameSteps.CountAsync(s => s.GameId == run.GameId));
     }
 
     [Fact]
@@ -328,8 +336,8 @@ public class GameMembershipTests(AppFixture fixture)
             await reader.Games.Where(g => g.Id == run.GameId).Select(g => g.IntendedPlayersCount).SingleAsync()
         );
         var steps = await reader.GameSteps.Where(s => s.GameId == run.GameId).OrderBy(s => s.Version).ToListAsync();
-        Assert.Equal(2, steps.Count);
-        Assert.True(steps[1].IsIrreversible);
+        Assert.Equal(3, steps.Count);
+        Assert.True(steps[2].IsIrreversible);
     }
 
     [Fact]
@@ -364,7 +372,7 @@ public class GameMembershipTests(AppFixture fixture)
             await using var db = fixture.CreateDbContext();
             committedBeforeExit =
                 !await db.GameMembers.AnyAsync(m => m.GameId == run.GameId && m.UserId == run.Connection.UserId)
-                && await db.GameSteps.AnyAsync(s => s.GameId == run.GameId && s.Version == 2 && s.IsIrreversible);
+                && await db.GameSteps.AnyAsync(s => s.GameId == run.GameId && s.Version == 3 && s.IsIrreversible);
         };
 
         Assert.Null(await run.RemoveMember(run.Connection, run.Connection.UserId));
@@ -377,7 +385,7 @@ public class GameMembershipTests(AppFixture fixture)
             await reader.GameMembers.AnyAsync(m => m.GameId == run.GameId && m.UserId == run.Connection.UserId)
         );
         Assert.True(await reader.GameMembers.AnyAsync(m => m.GameId == run.GameId && m.UserId == run.Joiner));
-        var step = await reader.GameSteps.SingleAsync(s => s.GameId == run.GameId && s.Version == 2);
+        var step = await reader.GameSteps.SingleAsync(s => s.GameId == run.GameId && s.Version == 3);
         Assert.True(step.IsIrreversible);
     }
 
@@ -410,9 +418,9 @@ public class GameMembershipTests(AppFixture fixture)
             await reader.Games.Where(g => g.Id == run.GameId).Select(g => g.IntendedPlayersCount).SingleAsync()
         );
         var steps = await reader.GameSteps.Where(s => s.GameId == run.GameId).OrderBy(s => s.Version).ToListAsync();
-        Assert.Equal(2, steps.Count);
-        Assert.True(steps[1].IsIrreversible);
-        Assert.Equal(2, (await run.GetSnapshot(run.Connection))!.Envelope.Engine.GameVersion);
+        Assert.Equal(3, steps.Count);
+        Assert.True(steps[2].IsIrreversible);
+        Assert.Equal(3, (await run.GetSnapshot(run.Connection))!.Envelope.Engine.GameVersion);
         Assert.Null(await run.Engine.GetMembers(first));
         Assert.Null(await run.GetSnapshot(first));
         Assert.Equal(-1, await run.Execute(second, "shared:inc"));
@@ -473,8 +481,8 @@ public class GameMembershipTests(AppFixture fixture)
             await reader.Games.Where(g => g.Id == run.GameId).Select(g => g.IntendedPlayersCount).SingleAsync()
         );
         var steps = await reader.GameSteps.Where(s => s.GameId == run.GameId).OrderBy(s => s.Version).ToListAsync();
-        Assert.Equal(3, steps.Count);
-        Assert.True(steps[2].IsIrreversible);
+        Assert.Equal(4, steps.Count);
+        Assert.True(steps[3].IsIrreversible);
         Assert.Null(await run.Engine.GetMembers(first));
         Assert.Null(await run.Engine.GetMembers(second));
         Assert.Equal(4, run.Groups.Removals.Count);

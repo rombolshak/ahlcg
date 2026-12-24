@@ -682,6 +682,32 @@ public class GameEngineTests
     }
 
     [Fact]
+    public async Task GetSnapshot_AutomaticStepFails_ThrowsAndRequestsReset()
+    {
+        var run = CreateRun(loads: [Closed], appends: []);
+        await run.AddGame(Member);
+        run.History.Setup(h =>
+                h.Append(
+                    GameId,
+                    It.IsAny<int>(),
+                    It.IsAny<TestState>(),
+                    It.IsAny<StepResult<TestState>>(),
+                    It.IsAny<PlayerChoice?>(),
+                    It.IsAny<CancellationToken>()
+                )
+            )
+            .ThrowsAsync(new InvalidOperationException("automatic step"));
+
+        var error = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            run.Engine.GetSnapshot(Connection, knownState: null)
+        );
+
+        Assert.Equal("automatic step", error.Message);
+        run.Client.Verify(c => c.ResetRequired(), Times.Once);
+        run.Client.Verify(c => c.EnvelopeChanged(It.IsAny<EnvelopeDelta>()), Times.Never);
+    }
+
+    [Fact]
     public async Task Execute_CacheAndPublicationFail_StillAdvancesWithoutReplaying()
     {
         var run = CreateRun(loads: [Open], appends: [true, true]);
