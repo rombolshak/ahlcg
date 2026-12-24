@@ -45,6 +45,6 @@
              XmlCommentGenerator assigns IOpenApiMediaType.Example, which v3 made read-only. -->
         <PackageReference Include="Microsoft.OpenApi" Version="3.11.0" />
         <PackageReference Include="OpenTelemetry.Extensions.Hosting" Version="1.22.0" />
-        <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.21.0" />
+        <PackageReference Include="OpenTelemetry.Instrumentation.AspNetCore" Version="1.22.0" />
     </ItemGroup>
 </Project>
