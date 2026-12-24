@@ -73,6 +73,31 @@ internal sealed class MeteredGameEngine<TConfiguration, TState, TView>(
             version => version > 0 ? OutcomeOk : OutcomeRefused
         );
 
+    public Task<bool> RequestRewind(
+        GameConnection connection,
+        string checkpointId,
+        KnownState knownState,
+        CancellationToken ct = default
+    ) =>
+        MeasureAsync(
+            "request_rewind",
+            () => gameplay.RequestRewind(connection, checkpointId, knownState, ct),
+            result => result ? OutcomeOk : OutcomeRefused
+        );
+
+    public Task<bool> AnswerRewind(
+        GameConnection connection,
+        Guid proposalId,
+        bool approve,
+        KnownState knownState,
+        CancellationToken ct = default
+    ) =>
+        MeasureAsync(
+            "answer_rewind",
+            () => gameplay.AnswerRewind(connection, proposalId, approve, knownState, ct),
+            result => result ? OutcomeOk : OutcomeRefused
+        );
+
     public Task<MemberCommandRefusal?> RemoveMember(
         GameConnection connection,
         string member,

@@ -45,7 +45,27 @@ internal sealed class MemberViewProjection<TState, TView>(
     private static EngineView ProjectEngineView(GameEnvelope<TState> envelope)
     {
         var engine = envelope.Engine;
-        return new EngineView(engine.GameVersion, engine.InviteCode, engine.Members, engine.Rewind.GetTargets());
+        var proposal = engine.Proposal;
+        return new EngineView(
+            engine.GameVersion,
+            engine.InviteCode,
+            engine.Members,
+            new RewindView(
+                engine.Rewind.GetTargets().Select(target => new RewindTargetView(target.Key, target.Value)).ToList(),
+                proposal is null
+                    ? null
+                    : new RewindProposalView(
+                        proposal.Id,
+                        proposal.SourceGameVersion,
+                        proposal.RequesterId,
+                        new RewindTargetView(proposal.Destination.CheckpointId, proposal.Destination.Version),
+                        proposal.RequiredVoterIds,
+                        proposal.ApprovedVoterIds,
+                        proposal.Status,
+                        proposal.RejectedByUserId
+                    )
+            )
+        );
     }
 
     private JsonNode SerializeEngineView(GameEnvelope<TState> envelope) =>

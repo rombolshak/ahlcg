@@ -30,6 +30,21 @@ internal interface IGameEngine
 
     Task<int> Execute(GameConnection connection, string action, KnownState knownState, CancellationToken ct = default);
 
+    Task<bool> RequestRewind(
+        GameConnection connection,
+        string checkpointId,
+        KnownState knownState,
+        CancellationToken ct = default
+    );
+
+    Task<bool> AnswerRewind(
+        GameConnection connection,
+        Guid proposalId,
+        bool approve,
+        KnownState knownState,
+        CancellationToken ct = default
+    );
+
     Task<MemberCommandRefusal?> RemoveMember(
         GameConnection connection,
         string member,

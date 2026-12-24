@@ -41,8 +41,10 @@ public class GameStepLoopTests(AppFixture fixture)
         var envelope = sync.Value.GetProperty("envelope");
         Assert.NotEqual(Guid.Empty, envelope.GetProperty("syncId").GetGuid());
         Assert.False(envelope.TryGetProperty("memberId", out _));
-        Assert.False(envelope.GetProperty("engine").TryGetProperty("rewind", out _));
-        Assert.Equal(JsonValueKind.Object, envelope.GetProperty("engine").GetProperty("rewindTargets").ValueKind);
+        var rewind = envelope.GetProperty("engine").GetProperty("rewind");
+        Assert.Equal(JsonValueKind.Array, rewind.GetProperty("targets").ValueKind);
+        Assert.Equal(JsonValueKind.Null, rewind.GetProperty("proposal").ValueKind);
+        Assert.False(envelope.GetProperty("engine").TryGetProperty("rewindTargets", out _));
         Assert.Equal(1, sync.Value.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
         var view = sync.Value.GetProperty("envelope").GetProperty("game");
         Assert.Equal(0, view.GetProperty("shared").GetInt32());
@@ -50,6 +52,37 @@ public class GameStepLoopTests(AppFixture fixture)
         Assert.Equal(JsonValueKind.Null, view.GetProperty("revealed").ValueKind);
         var actions = sync.Value.GetProperty("actions").EnumerateObject().Select(a => a.Name);
         Assert.Equal(OfferedActions.Order(StringComparer.Ordinal), actions.Order(StringComparer.Ordinal));
+    }
+
+    [Fact]
+    public async Task RequestRewind_OnlyRequesterActed_AppendsAndPublishesDestination()
+    {
+        await using var game = await StartGameAsync();
+        Assert.Equal(2, await game.Execute("shared:inc"));
+        var destination = await game.GetStateAsync();
+        Assert.Equal(3, await game.Execute("shared:inc"));
+        var source = await game.GetStateAsync();
+        var targets = source.GetProperty("envelope").GetProperty("engine").GetProperty("rewind").GetProperty("targets");
+        Assert.Contains(targets.EnumerateArray(), target =>
+            target.GetProperty("checkpointId").GetString() == "undo" && target.GetProperty("version").GetInt32() == 2
+        );
+
+        Assert.True(
+            await game.Connection.InvokeAsync<bool>(
+                nameof(GameHub.RequestRewind),
+                "undo",
+                HubTestSupport.GetKnownState(source)
+            )
+        );
+
+        var after = await game.GetStateAsync();
+        var engine = after.GetProperty("envelope").GetProperty("engine");
+        Assert.Equal(4, engine.GetProperty("gameVersion").GetInt32());
+        Assert.Equal("rewound", engine.GetProperty("rewind").GetProperty("proposal").GetProperty("status").GetString());
+        Assert.Equal(
+            destination.GetProperty("envelope").GetProperty("game").GetRawText(),
+            after.GetProperty("envelope").GetProperty("game").GetRawText()
+        );
     }
 
     [Fact]
@@ -338,6 +371,136 @@ public class GameStepLoopTests(AppFixture fixture)
         var view = after.GetProperty("envelope").GetProperty("game");
         Assert.Equal(0, view.GetProperty("ownSecret").GetInt32());
         Assert.Equal(nameof(SecretSign.Positive), view.GetProperty("others").GetProperty(owner.UserId).GetString());
+    }
+
+    [Fact]
+    public async Task AnswerRewind_ConcurrentFinalApprovals_AppendsOnce()
+    {
+        var (owner, guest) = await StartSharedGameAsync();
+        await using var _ = owner;
+        await using var __ = guest;
+        await using var secondGuest = await guest.ConnectAgainAsync();
+        for (var i = 0; i < 3; i++)
+            Assert.True(await owner.Execute(FixtureActions.SharedIncrement) > 0);
+        Assert.True(await owner.Execute($"{FixtureActions.DelegatePrefix}{guest.UserId}") > 0);
+        Assert.True(await guest.Execute(FixtureActions.SecretIncrement) > 0);
+        var source = await owner.GetStateAsync();
+        var known = HubTestSupport.GetKnownState(source);
+        Assert.True(
+            await owner.Connection.InvokeAsync<bool>(nameof(GameHub.RequestRewind), $"turn:{owner.UserId}", known)
+        );
+        var pending = await guest.GetStateAsync();
+        var proposal = pending
+            .GetProperty("envelope")
+            .GetProperty("engine")
+            .GetProperty("rewind")
+            .GetProperty("proposal");
+        Assert.Equal("pending", proposal.GetProperty("status").GetString());
+        Assert.Equal(
+            guest.UserId,
+            Assert.Single(proposal.GetProperty("requiredVoterIds").EnumerateArray()).GetString()
+        );
+        var id = proposal.GetProperty("id").GetGuid();
+        var guestKnown = HubTestSupport.GetKnownState(pending);
+
+        var answers = await Task.WhenAll(
+            guest.Connection.InvokeAsync<bool>(nameof(GameHub.AnswerRewind), id, true, guestKnown),
+            secondGuest.Connection.InvokeAsync<bool>(nameof(GameHub.AnswerRewind), id, true, guestKnown)
+        );
+
+        Assert.Single(answers, answer => answer);
+        var after = await owner.GetStateAsync();
+        Assert.Equal(known.GameVersion + 1, HubTestSupport.GetKnownState(after).GameVersion);
+        Assert.Equal(
+            "rewound",
+            after
+                .GetProperty("envelope")
+                .GetProperty("engine")
+                .GetProperty("rewind")
+                .GetProperty("proposal")
+                .GetProperty("status")
+                .GetString()
+        );
+    }
+
+    [Fact]
+    public async Task AnswerRewind_CancelRacesFinalApproval_OnlyOneDecisionWins()
+    {
+        var (owner, guest) = await StartSharedGameAsync();
+        await using var _ = owner;
+        await using var __ = guest;
+        for (var i = 0; i < 3; i++)
+            Assert.True(await owner.Execute(FixtureActions.SharedIncrement) > 0);
+        Assert.True(await owner.Execute($"{FixtureActions.DelegatePrefix}{guest.UserId}") > 0);
+        Assert.True(await guest.Execute(FixtureActions.SecretIncrement) > 0);
+        var source = await owner.GetStateAsync();
+        var sourceKnown = HubTestSupport.GetKnownState(source);
+        Assert.True(
+            await owner.Connection.InvokeAsync<bool>(nameof(GameHub.RequestRewind), $"turn:{owner.UserId}", sourceKnown)
+        );
+        var pending = await guest.GetStateAsync();
+        var proposal = pending
+            .GetProperty("envelope")
+            .GetProperty("engine")
+            .GetProperty("rewind")
+            .GetProperty("proposal");
+        var id = proposal.GetProperty("id").GetGuid();
+        var known = HubTestSupport.GetKnownState(pending);
+
+        var answers = await Task.WhenAll(
+            owner.Connection.InvokeAsync<bool>(nameof(GameHub.AnswerRewind), id, false, known),
+            guest.Connection.InvokeAsync<bool>(nameof(GameHub.AnswerRewind), id, true, known)
+        );
+
+        Assert.Single(answers, answer => answer);
+        var after = await owner.GetStateAsync();
+        var terminal = after
+            .GetProperty("envelope")
+            .GetProperty("engine")
+            .GetProperty("rewind")
+            .GetProperty("proposal");
+        Assert.Equal(answers[0] ? "rejected" : "rewound", terminal.GetProperty("status").GetString());
+        Assert.Equal(sourceKnown.GameVersion + (answers[1] ? 1 : 0), HubTestSupport.GetKnownState(after).GameVersion);
+    }
+
+    [Fact]
+    public async Task AnswerRewind_PlayRacesFinalApproval_SerializesBothDecisions()
+    {
+        var (owner, guest) = await StartSharedGameAsync();
+        await using var _ = owner;
+        await using var __ = guest;
+        for (var i = 0; i < 3; i++)
+            Assert.True(await owner.Execute(FixtureActions.SharedIncrement) > 0);
+        Assert.True(await owner.Execute($"{FixtureActions.DelegatePrefix}{guest.UserId}") > 0);
+        Assert.True(await guest.Execute(FixtureActions.SecretIncrement) > 0);
+        var source = await owner.GetStateAsync();
+        var sourceKnown = HubTestSupport.GetKnownState(source);
+        Assert.True(
+            await owner.Connection.InvokeAsync<bool>(nameof(GameHub.RequestRewind), $"turn:{owner.UserId}", sourceKnown)
+        );
+        var pending = await guest.GetStateAsync();
+        var proposal = pending
+            .GetProperty("envelope")
+            .GetProperty("engine")
+            .GetProperty("rewind")
+            .GetProperty("proposal");
+        var id = proposal.GetProperty("id").GetGuid();
+        var known = HubTestSupport.GetKnownState(pending);
+
+        var action = owner.Connection.InvokeAsync<int>(nameof(GameHub.Execute), FixtureActions.SharedIncrement, known);
+        var approval = guest.Connection.InvokeAsync<bool>(nameof(GameHub.AnswerRewind), id, true, known);
+        await Task.WhenAll(action, approval);
+
+        Assert.True(await action > 0);
+        var accepted = await approval;
+        var after = await owner.GetStateAsync();
+        var terminal = after
+            .GetProperty("envelope")
+            .GetProperty("engine")
+            .GetProperty("rewind")
+            .GetProperty("proposal");
+        Assert.Equal(accepted ? "rewound" : "invalidated", terminal.GetProperty("status").GetString());
+        Assert.Equal(sourceKnown.GameVersion + (accepted ? 2 : 1), HubTestSupport.GetKnownState(after).GameVersion);
     }
 
     [Fact]

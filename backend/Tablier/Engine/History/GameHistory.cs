@@ -215,25 +215,36 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
                 "The rewind target must be positive and earlier than the requested head."
             );
         }
-        var restored = await db
-            .Database.CreateExecutionStrategy()
-            .ExecuteAsync(async () =>
-            {
-                await using var transaction = await BeginTransactionIfNeeded(ct);
-                await CheckRewind(gameId, expectedVersion, targetVersion, ct);
-                var previouslyTracked = GetTrackedEntities();
-                var storedState = await WriteRewind(gameId, expectedVersion, targetVersion, ct);
-                if (!await TrySave(previouslyTracked, ct))
+        var ownsTransaction = db.Database.CurrentTransaction is null;
+        var restored = !ownsTransaction
+            ? await RewindWithinTransaction(gameId, expectedVersion, targetVersion, ct)
+            : await db
+                .Database.CreateExecutionStrategy()
+                .ExecuteAsync(async () =>
                 {
-                    LogRewindRefused(logger, gameId, expectedVersion, targetVersion, "concurrent_write");
-                    throw new GameHistoryRewindConflictException(gameId, expectedVersion);
-                }
-                if (transaction is not null)
-                    await transaction.CommitAsync(ct);
-                return storedState;
-            });
-        LogHistoryRewound(logger, gameId, restored.Version, targetVersion);
+                    await using var transaction = await BeginTransactionIfNeeded(ct);
+                    var storedState = await RewindWithinTransaction(gameId, expectedVersion, targetVersion, ct);
+                    if (transaction is not null)
+                        await transaction.CommitAsync(ct);
+                    return storedState;
+                });
+        if (ownsTransaction)
+            LogHistoryRewound(logger, gameId, restored.Version, targetVersion);
         return restored;
+    }
+
+    public async Task<bool> IsRewindCommitted(
+        Guid gameId,
+        int expectedVersion,
+        int targetVersion,
+        TState source,
+        TState destination,
+        CancellationToken ct = default
+    )
+    {
+        var committed = await MatchesRewind(gameId, expectedVersion, targetVersion, source, destination, ct);
+        LogRewindVerified(logger, gameId, expectedVersion + 1, committed);
+        return committed;
     }
 
     public async Task<RewindSummary> GetRewindSummary(Guid gameId, int version, CancellationToken ct = default)
@@ -308,6 +319,63 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
             );
             throw;
         }
+    }
+
+    private async Task<bool> MatchesRewind(
+        Guid gameId,
+        int expectedVersion,
+        int targetVersion,
+        TState source,
+        TState destination,
+        CancellationToken ct
+    )
+    {
+        var target = await db
+            .GameSteps.AsNoTracking()
+            .SingleOrDefaultAsync(s => s.GameId == gameId && s.Version == targetVersion, ct);
+        var committed = await db
+            .GameSteps.AsNoTracking()
+            .SingleOrDefaultAsync(s => s.GameId == gameId && s.Version == expectedVersion + 1, ct);
+        if (
+            target is null
+            || committed is null
+            || committed.RestoredVersion != (target.RestoredVersion ?? target.Version)
+            || committed.Actor != target.Actor
+            || committed.Action != target.Action
+            || committed.IsBaseline != target.IsBaseline
+            || committed.IsIrreversible != target.IsIrreversible
+            || !committed.Checkpoints.SequenceEqual(target.Checkpoints)
+        )
+            return false;
+        var patch = JsonSerializer.SerializeToNode(SerializeToJson(source).CreatePatch(SerializeToJson(destination)));
+        if (!JsonNode.DeepEquals(committed.Patch.Deserialize<JsonNode>(), patch))
+            return false;
+        if (!target.NeedsSnapshot)
+            return true;
+        var snapshot = await db
+            .GameSnapshots.AsNoTracking()
+            .SingleOrDefaultAsync(s => s.GameId == gameId && s.Version == expectedVersion + 1, ct);
+        return snapshot is not null
+            && snapshot.SchemaVersion == destination.SchemaVersion
+            && JsonNode.DeepEquals(snapshot.State.Deserialize<JsonNode>(), SerializeToJson(destination));
+    }
+
+    private async Task<StoredState<TState>> RewindWithinTransaction(
+        Guid gameId,
+        int expectedVersion,
+        int targetVersion,
+        CancellationToken ct
+    )
+    {
+        await CheckRewind(gameId, expectedVersion, targetVersion, ct);
+        var previouslyTracked = GetTrackedEntities();
+        var stored = await WriteRewind(gameId, expectedVersion, targetVersion, ct);
+        if (!await TrySave(previouslyTracked, ct))
+        {
+            LogRewindRefused(logger, gameId, expectedVersion, targetVersion, "concurrent_write");
+            throw new GameHistoryRewindConflictException(gameId, expectedVersion);
+        }
+        return stored;
     }
 
     private async Task<IDbContextTransaction?> BeginTransactionIfNeeded(CancellationToken ct = default) =>
@@ -891,6 +959,9 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
 
     [LoggerMessage(LogLevel.Information, "Game {GameId} rewound at version {Version} to version {TargetVersion}")]
     private static partial void LogHistoryRewound(ILogger logger, Guid gameId, int version, int targetVersion);
+
+    [LoggerMessage(LogLevel.Information, "Rewind verification for game {GameId} version {Version}: {Committed}")]
+    private static partial void LogRewindVerified(ILogger logger, Guid gameId, int version, bool committed);
 
     [LoggerMessage(
         LogLevel.Information,

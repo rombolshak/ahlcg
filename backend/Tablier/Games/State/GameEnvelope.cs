@@ -70,6 +70,11 @@ internal sealed record GameEnvelope<TState>(Guid SyncId, int Version, EngineStat
         this with
         {
             Game = step.State,
-            Engine = Engine with { GameVersion = gameVersion, Rewind = Engine.Rewind.ApplyStep(step, choice) },
+            Engine = Engine with
+            {
+                GameVersion = gameVersion,
+                Rewind = Engine.Rewind.ApplyStep(step, choice),
+                Proposal = Engine.Proposal?.Invalidate().Proposal,
+            },
         };
 }

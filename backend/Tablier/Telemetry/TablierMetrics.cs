@@ -12,6 +12,9 @@ public sealed class TablierMetrics
         HistoryDuration = meter.CreateHistogram<double>("tablier.history.duration", unit: "s");
         EngineDuration = meter.CreateHistogram<double>("tablier.engine.duration", unit: "s");
         RulesDuration = meter.CreateHistogram<double>("tablier.rules.duration", unit: "s");
+        RewindCount = meter.CreateCounter<long>("tablier.rewind.count");
+        RewindDuration = meter.CreateHistogram<double>("tablier.rewind.duration", unit: "s");
+        RewindProposalDuration = meter.CreateHistogram<double>("tablier.rewind.proposal.duration", unit: "s");
     }
 
     public Histogram<double> HistoryDuration { get; }
@@ -19,4 +22,10 @@ public sealed class TablierMetrics
     public Histogram<double> EngineDuration { get; }
 
     public Histogram<double> RulesDuration { get; }
+
+    public Counter<long> RewindCount { get; }
+
+    public Histogram<double> RewindDuration { get; }
+
+    public Histogram<double> RewindProposalDuration { get; }
 }
