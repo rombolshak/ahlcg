@@ -60,17 +60,22 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         await history.Begin(gameId, initial, ct);
     }
 
-    public async Task AdvanceNonPlayerSteps(Guid gameId, GameEnvelope<TState> envelope, CancellationToken ct = default)
+    public async Task<GameEnvelope<TState>?> AdvanceNonPlayerSteps(
+        Guid gameId,
+        GameEnvelope<TState> envelope,
+        CancellationToken ct = default
+    )
     {
         try
         {
-            await AdvanceNonPlayerStepsCore(gameId, envelope, ct);
+            return await AdvanceNonPlayerStepsCore(gameId, envelope, ct);
         }
         catch (Exception error)
         {
             envelopes.Invalidate(gameId);
             LogAdvanceFailed(logger, gameId, envelope.Engine.GameVersion, error);
             await envelopes.RequestReset(gameId);
+            return null;
         }
     }
 
@@ -100,6 +105,18 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
         {
             LogStateRefusedNotAMember(logger, gameId, member);
             return null;
+        }
+        try
+        {
+            envelope = await AdvanceNonPlayerStepsCore(gameId, envelope, ct)
+                ?? throw new InvalidOperationException("Automatic advancement conflicted while serving a snapshot.");
+        }
+        catch (Exception error)
+        {
+            envelopes.Invalidate(gameId);
+            LogAdvanceFailed(logger, gameId, envelope.Engine.GameVersion, error);
+            await envelopes.RequestReset(gameId);
+            throw;
         }
         var snapshot = projection.ProjectSnapshot(envelope, member);
         LogStateServed(logger, gameId, member, envelope.Engine.GameVersion, snapshot.Actions.Count);
@@ -136,7 +153,11 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
     private bool HoldsActions(TState state) =>
         rules.Processor.GetMembersActions(state).Values.Any(actions => actions.Count > 0);
 
-    private async Task AdvanceNonPlayerStepsCore(Guid gameId, GameEnvelope<TState> envelope, CancellationToken ct)
+    private async Task<GameEnvelope<TState>?> AdvanceNonPlayerStepsCore(
+        Guid gameId,
+        GameEnvelope<TState> envelope,
+        CancellationToken ct
+    )
     {
         var current = envelope;
         while (!HoldsActions(current.Game))
@@ -144,9 +165,10 @@ internal sealed partial class GameGameplay<TConfiguration, TState, TView>(
             var step = rules.Processor.Advance(current.Game);
             var next = await AppendAndPublish(gameId, current, step, choice: null, ct);
             if (next is null)
-                return;
+                return null;
             current = next;
         }
+        return current;
     }
 
     private async Task<GameEnvelope<TState>?> AppendAndPublish(

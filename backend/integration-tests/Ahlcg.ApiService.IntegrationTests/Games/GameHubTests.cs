@@ -239,7 +239,7 @@ public class GameHubTests(AppFixture fixture)
         await using var guestConnection = HubTestSupport.BuildConnection(fixture, guestCookies, $"gameId={gameId}");
         await guestConnection.StartAsync();
         var snapshot = await HubTestSupport.GetSnapshot(guestConnection);
-        Assert.Equal(1, snapshot.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
+        Assert.Equal(2, snapshot.GetProperty("envelope").GetProperty("engine").GetProperty("gameVersion").GetInt32());
 
         (await owner.PostAsync("/auth/logout", content: null)).EnsureSuccessStatusCode();
 
@@ -268,7 +268,7 @@ public class GameHubTests(AppFixture fixture)
         await guestConnection.StartAsync();
         Assert.NotNull(await guestConnection.InvokeAsync<MemberDto[]?>(nameof(GameHub.GetMembers)));
         var guestSnapshot = await HubTestSupport.GetSnapshot(guestConnection);
-        Assert.Equal(1, HubTestSupport.GetKnownState(guestSnapshot).GameVersion);
+        Assert.Equal(2, HubTestSupport.GetKnownState(guestSnapshot).GameVersion);
         var known = await GetKnown(ownerConnection);
         var reset = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
         ownerConnection.On(nameof(IGameClient.ResetRequired), () => reset.TrySetResult(true));

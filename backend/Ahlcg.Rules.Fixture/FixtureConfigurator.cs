@@ -14,6 +14,16 @@ public sealed class FixtureConfigurator : IGameConfigurator<FixtureConfiguration
             RevealPending: false,
             members.ToImmutableDictionary(member => member, _ => 0),
             [],
-            GameRandom.FromSeed(seed)
+            GameRandom.FromSeed(seed),
+            members.ToImmutableList(),
+            members.ToImmutableList(),
+            1,
+            members[0],
+            0,
+            DelegatedPlayerId: null,
+            RevealActorId: null,
+            TurnStartPending: true,
+            RoundRevealPending: false,
+            members.ToImmutableDictionary(member => member, _ => 0)
         );
 }
