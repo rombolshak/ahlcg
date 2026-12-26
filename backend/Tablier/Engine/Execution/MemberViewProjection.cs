@@ -61,8 +61,8 @@ internal sealed class MemberViewProjection<TState, TView>(
                         new RewindTargetView(proposal.Destination.CheckpointId, proposal.Destination.Version),
                         proposal.RequiredVoterIds,
                         proposal.ApprovedVoterIds,
-                        proposal.Status,
-                        proposal.RejectedByUserId
+                        proposal.Status.ToString().ToLowerInvariant(),
+                        (proposal as RewindProposal.Rejected)?.RejectedByUserId
                     )
             )
         );

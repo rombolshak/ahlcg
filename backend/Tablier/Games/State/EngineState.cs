@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using Tablier.Engine.History.Live;
 
 namespace Tablier.Games.State;
@@ -18,47 +19,153 @@ internal enum ProposalChange
     Changed,
 }
 
+internal enum ProposalStatus
+{
+    Pending,
+    Rewound,
+    Rejected,
+    Invalidated,
+}
+
 internal sealed record RewindDestination(string CheckpointId, int Version);
 
-internal sealed record RewindProposal(
-    Guid Id,
-    int SourceGameVersion,
-    string RequesterId,
-    RewindDestination Destination,
-    IReadOnlyList<string> RequiredVoterIds,
-    IReadOnlyList<string> ApprovedVoterIds,
-    string Status,
-    string? RejectedByUserId,
-    DateTimeOffset OpenedAt
-)
+[JsonPolymorphic(TypeDiscriminatorPropertyName = "$type")]
+[JsonDerivedType(typeof(RewindProposal.Open), "open")]
+[JsonDerivedType(typeof(RewindProposal.Rewound), "rewound")]
+[JsonDerivedType(typeof(RewindProposal.Rejected), "rejected")]
+[JsonDerivedType(typeof(RewindProposal.Invalidated), "invalidated")]
+internal abstract class RewindProposal
 {
+    private RewindProposal(
+        Guid id,
+        int sourceGameVersion,
+        string requesterId,
+        RewindDestination destination,
+        IReadOnlyList<string> requiredVoterIds,
+        IReadOnlyList<string> approvedVoterIds
+    )
+    {
+        Id = id;
+        SourceGameVersion = sourceGameVersion;
+        RequesterId = requesterId;
+        Destination = destination;
+        RequiredVoterIds = Array.AsReadOnly(requiredVoterIds.ToArray());
+        ApprovedVoterIds = Array.AsReadOnly(approvedVoterIds.ToArray());
+    }
+
+    public Guid Id { get; }
+    public int SourceGameVersion { get; }
+    public string RequesterId { get; }
+    public RewindDestination Destination { get; }
+    public IReadOnlyList<string> RequiredVoterIds { get; }
+    public IReadOnlyList<string> ApprovedVoterIds { get; }
+
+    [JsonIgnore]
+    public abstract ProposalStatus Status { get; }
+
+    public sealed class Open(
+        Guid id,
+        int sourceGameVersion,
+        string requesterId,
+        RewindDestination destination,
+        IReadOnlyList<string> requiredVoterIds,
+        IReadOnlyList<string> approvedVoterIds,
+        DateTimeOffset openedAt
+    ) : RewindProposal(id, sourceGameVersion, requesterId, destination, requiredVoterIds, approvedVoterIds)
+    {
+        public DateTimeOffset OpenedAt { get; } = openedAt;
+        public override ProposalStatus Status => ProposalStatus.Pending;
+    }
+
+    public sealed class Rewound(
+        Guid id,
+        int sourceGameVersion,
+        string requesterId,
+        RewindDestination destination,
+        IReadOnlyList<string> requiredVoterIds,
+        IReadOnlyList<string> approvedVoterIds
+    ) : RewindProposal(id, sourceGameVersion, requesterId, destination, requiredVoterIds, approvedVoterIds)
+    {
+        public override ProposalStatus Status => ProposalStatus.Rewound;
+    }
+
+    public sealed class Rejected(
+        Guid id,
+        int sourceGameVersion,
+        string requesterId,
+        RewindDestination destination,
+        IReadOnlyList<string> requiredVoterIds,
+        IReadOnlyList<string> approvedVoterIds,
+        string rejectedByUserId
+    ) : RewindProposal(id, sourceGameVersion, requesterId, destination, requiredVoterIds, approvedVoterIds)
+    {
+        public string RejectedByUserId { get; } = rejectedByUserId;
+        public override ProposalStatus Status => ProposalStatus.Rejected;
+    }
+
+    public sealed class Invalidated(
+        Guid id,
+        int sourceGameVersion,
+        string requesterId,
+        RewindDestination destination,
+        IReadOnlyList<string> requiredVoterIds,
+        IReadOnlyList<string> approvedVoterIds
+    ) : RewindProposal(id, sourceGameVersion, requesterId, destination, requiredVoterIds, approvedVoterIds)
+    {
+        public override ProposalStatus Status => ProposalStatus.Invalidated;
+    }
+
     public (ProposalChange Change, RewindProposal Proposal) Answer(string userId, bool approve)
     {
-        if (Status != "pending")
+        if (this is not Open open)
             return (ProposalChange.Refused, this);
-        if (userId == RequesterId)
-            return approve
-                ? (ProposalChange.Refused, this)
-                : (ProposalChange.Changed, this with { Status = "rejected", RejectedByUserId = userId });
+        if (!approve && (userId == RequesterId || RequiredVoterIds.Contains(userId, StringComparer.Ordinal)))
+            return (
+                ProposalChange.Changed,
+                new Rejected(
+                    Id,
+                    SourceGameVersion,
+                    RequesterId,
+                    Destination,
+                    RequiredVoterIds,
+                    ApprovedVoterIds,
+                    userId
+                )
+            );
         if (!RequiredVoterIds.Contains(userId, StringComparer.Ordinal))
             return (ProposalChange.Refused, this);
-        if (!approve)
-            return (ProposalChange.Changed, this with { Status = "rejected", RejectedByUserId = userId });
         if (ApprovedVoterIds.Contains(userId, StringComparer.Ordinal))
             return (ProposalChange.Unchanged, this);
-        return (ProposalChange.Changed, this with { ApprovedVoterIds = [.. ApprovedVoterIds, userId] });
+        return (
+            ProposalChange.Changed,
+            new Open(
+                Id,
+                SourceGameVersion,
+                RequesterId,
+                Destination,
+                RequiredVoterIds,
+                [.. ApprovedVoterIds, userId],
+                open.OpenedAt
+            )
+        );
     }
 
     public bool HasAllApprovals() => RequiredVoterIds.All(id => ApprovedVoterIds.Contains(id, StringComparer.Ordinal));
 
     public (ProposalChange Change, RewindProposal Proposal) ConfirmRewind() =>
-        Status == "pending" && HasAllApprovals()
-            ? (ProposalChange.Changed, this with { Status = "rewound" })
+        this is Open && HasAllApprovals()
+            ? (
+                ProposalChange.Changed,
+                new Rewound(Id, SourceGameVersion, RequesterId, Destination, RequiredVoterIds, ApprovedVoterIds)
+            )
             : (ProposalChange.Refused, this);
 
     public (ProposalChange Change, RewindProposal Proposal) Invalidate() =>
-        Status == "pending"
-            ? (ProposalChange.Changed, this with { Status = "invalidated" })
+        this is Open
+            ? (
+                ProposalChange.Changed,
+                new Invalidated(Id, SourceGameVersion, RequesterId, Destination, RequiredVoterIds, ApprovedVoterIds)
+            )
             : (ProposalChange.Unchanged, this);
 }
 #pragma warning restore MA0048

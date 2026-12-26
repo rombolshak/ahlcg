@@ -7,7 +7,6 @@ using Tablier.Engine.History;
 using Tablier.Games;
 using Tablier.Games.Sessions;
 using Tablier.Games.State;
-using Tablier.Telemetry;
 
 namespace Tablier.Engine.Execution.Envelopes;
 
@@ -20,8 +19,7 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
     MemberViewProjection<TState, TView> projection,
     GameSessions sessions,
     GameEnvelopeRecovery recovery,
-    TablierMetrics metrics,
-    TimeProvider time,
+    RewindProposalObserver proposalObserver,
     ILogger<GameEnvelopeCoordinator<TConfiguration, TState, TView>> logger
 )
     where TState : ISchemaVersioned
@@ -101,20 +99,7 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
             await RequestReset(gameId);
             throw new InvalidOperationException("The game envelope could not be stored.");
         }
-        if (
-            before.Engine.Proposal is { Status: "pending" } pending
-            && stamped.Engine.Proposal is { } terminal
-            && terminal.Id == pending.Id
-            && terminal.Status is "rewound" or "rejected" or "invalidated"
-        )
-        {
-            metrics.RewindProposalDuration.Record(
-                (time.GetUtcNow() - pending.OpenedAt).TotalSeconds,
-                new KeyValuePair<string, object?>("status", terminal.Status)
-            );
-            if (terminal.Status == "invalidated")
-                LogRewindProposalInvalidated(logger, gameId, terminal.Id);
-        }
+        proposalObserver.Observe(gameId, before.Engine.Proposal, stamped.Engine.Proposal);
         if (written && recovery.TryGetPendingRebuild(gameId, out var generation) && generation == stamped.SyncId)
             recovery.Clear(gameId);
         try
@@ -279,9 +264,6 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
 
     [LoggerMessage(LogLevel.Debug, "Cached envelope invalidated for game {GameId}")]
     private static partial void LogEnvelopeInvalidated(ILogger logger, Guid gameId);
-
-    [LoggerMessage(LogLevel.Information, "Rewind proposal {ProposalId} invalidated for game {GameId}")]
-    private static partial void LogRewindProposalInvalidated(ILogger logger, Guid gameId, Guid proposalId);
 
     [LoggerMessage(LogLevel.Warning, "Reset request failed for game {GameId}")]
     private static partial void LogResetFailed(ILogger logger, Guid gameId, Exception error);

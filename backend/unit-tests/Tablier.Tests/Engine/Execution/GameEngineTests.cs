@@ -45,15 +45,13 @@ public class GameEngineTests
     public async Task RequestRewind_PendingProposal_RefusesBeforeReadingActors()
     {
         var run = CreateRun(loads: [OpenPair], appends: []);
-        var proposal = new RewindProposal(
+        var proposal = new RewindProposal.Open(
             Guid.NewGuid(),
             0,
             Member,
             new RewindDestination("turn", 1),
             [Leaver],
             [],
-            "pending",
-            RejectedByUserId: null,
             DateTimeOffset.UnixEpoch
         );
         var cached = new GameEnvelope<TestState>(
@@ -77,15 +75,13 @@ public class GameEngineTests
     {
         var run = CreateRun(loads: [OpenPair], appends: []);
         await run.AddGame(Member, Leaver);
-        var proposal = new RewindProposal(
+        var proposal = new RewindProposal.Open(
             Guid.NewGuid(),
             0,
             Member,
             new RewindDestination("turn", 1),
             [Leaver],
             [],
-            "pending",
-            RejectedByUserId: null,
             DateTimeOffset.UnixEpoch
         );
         var cached = new GameEnvelope<TestState>(
@@ -1349,8 +1345,11 @@ public class GameEngineTests
             projection,
             sessions,
             recovery,
-            new TablierMetrics(meterFactory),
-            TimeProvider.System,
+            new RewindProposalObserver(
+                new TablierMetrics(meterFactory),
+                TimeProvider.System,
+                NullLogger<RewindProposalObserver>.Instance
+            ),
             NullLogger<GameEnvelopeCoordinator<TestConfiguration, TestState, TestView>>.Instance
         );
         var gameplay = new GameGameplay<TestConfiguration, TestState, TestView>(
@@ -1359,9 +1358,13 @@ public class GameEngineTests
             gate,
             envelopes,
             projection,
-            db,
-            TimeProvider.System,
-            new TablierMetrics(meterFactory),
+            new RewindExecution<TestState>(
+                gameRules.Processor,
+                history,
+                db,
+                TimeProvider.System,
+                new TablierMetrics(meterFactory)
+            ),
             NullLogger<GameGameplay<TestConfiguration, TestState, TestView>>.Instance
         );
         var membership = new GameMembership<TestConfiguration, TestState, TestView>(

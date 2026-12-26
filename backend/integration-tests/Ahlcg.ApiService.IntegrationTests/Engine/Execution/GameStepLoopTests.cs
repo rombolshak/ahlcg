@@ -79,6 +79,15 @@ public class GameStepLoopTests(AppFixture fixture)
         var engine = after.GetProperty("envelope").GetProperty("engine");
         Assert.Equal(4, engine.GetProperty("gameVersion").GetInt32());
         Assert.Equal("rewound", engine.GetProperty("rewind").GetProperty("proposal").GetProperty("status").GetString());
+        var proposal = engine.GetProperty("rewind").GetProperty("proposal");
+        Assert.Equal(
+            [game.UserId],
+            proposal.GetProperty("requiredVoterIds").EnumerateArray().Select(id => id.GetString())
+        );
+        Assert.Equal(
+            [game.UserId],
+            proposal.GetProperty("approvedVoterIds").EnumerateArray().Select(id => id.GetString())
+        );
         Assert.Equal(
             destination.GetProperty("envelope").GetProperty("game").GetRawText(),
             after.GetProperty("envelope").GetProperty("game").GetRawText()
@@ -396,9 +405,13 @@ public class GameStepLoopTests(AppFixture fixture)
             .GetProperty("rewind")
             .GetProperty("proposal");
         Assert.Equal("pending", proposal.GetProperty("status").GetString());
+        var voters = proposal.GetProperty("requiredVoterIds").EnumerateArray().Select(id => id.GetString()).ToArray();
+        Assert.Equal(2, voters.Length);
+        Assert.Contains(owner.UserId, voters);
+        Assert.Contains(guest.UserId, voters);
         Assert.Equal(
-            guest.UserId,
-            Assert.Single(proposal.GetProperty("requiredVoterIds").EnumerateArray()).GetString()
+            owner.UserId,
+            Assert.Single(proposal.GetProperty("approvedVoterIds").EnumerateArray()).GetString()
         );
         var id = proposal.GetProperty("id").GetGuid();
         var guestKnown = HubTestSupport.GetKnownState(pending);

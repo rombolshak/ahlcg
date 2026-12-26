@@ -336,25 +336,27 @@ internal sealed partial class GameHistory<TState>(ApplicationDbContext db, ILogg
         var committed = await db
             .GameSteps.AsNoTracking()
             .SingleOrDefaultAsync(s => s.GameId == gameId && s.Version == expectedVersion + 1, ct);
-        if (
-            target is null
-            || committed is null
-            || committed.RestoredVersion != (target.RestoredVersion ?? target.Version)
-            || committed.Actor != target.Actor
-            || committed.Action != target.Action
-            || committed.IsBaseline != target.IsBaseline
-            || committed.IsIrreversible != target.IsIrreversible
-            || !committed.Checkpoints.SequenceEqual(target.Checkpoints)
-        )
+        if (target is null || committed is null || !MatchesRestoredStep(target, committed))
             return false;
         var patch = JsonSerializer.SerializeToNode(SerializeToJson(source).CreatePatch(SerializeToJson(destination)));
         if (!JsonNode.DeepEquals(committed.Patch.Deserialize<JsonNode>(), patch))
             return false;
-        if (!target.NeedsSnapshot)
-            return true;
+        return !target.NeedsSnapshot || await HasRewindSnapshot(gameId, expectedVersion + 1, destination, ct);
+    }
+
+    private static bool MatchesRestoredStep(GameStep target, GameStep committed) =>
+        committed.RestoredVersion == (target.RestoredVersion ?? target.Version)
+        && committed.Actor == target.Actor
+        && committed.Action == target.Action
+        && committed.IsBaseline == target.IsBaseline
+        && committed.IsIrreversible == target.IsIrreversible
+        && committed.Checkpoints.SequenceEqual(target.Checkpoints);
+
+    private async Task<bool> HasRewindSnapshot(Guid gameId, int version, TState destination, CancellationToken ct)
+    {
         var snapshot = await db
             .GameSnapshots.AsNoTracking()
-            .SingleOrDefaultAsync(s => s.GameId == gameId && s.Version == expectedVersion + 1, ct);
+            .SingleOrDefaultAsync(s => s.GameId == gameId && s.Version == version, ct);
         return snapshot is not null
             && snapshot.SchemaVersion == destination.SchemaVersion
             && JsonNode.DeepEquals(snapshot.State.Deserialize<JsonNode>(), SerializeToJson(destination));
