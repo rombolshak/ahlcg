@@ -75,6 +75,53 @@ internal abstract class RewindProposal
     {
         public DateTimeOffset OpenedAt { get; } = openedAt;
         public override ProposalStatus Status => ProposalStatus.Pending;
+
+        public override (ProposalChange Change, RewindProposal Proposal) Answer(string userId, bool approve)
+        {
+            if (!approve && (userId == RequesterId || RequiredVoterIds.Contains(userId, StringComparer.Ordinal)))
+                return (
+                    ProposalChange.Changed,
+                    new Rejected(
+                        Id,
+                        SourceGameVersion,
+                        RequesterId,
+                        Destination,
+                        RequiredVoterIds,
+                        ApprovedVoterIds,
+                        userId
+                    )
+                );
+            if (!RequiredVoterIds.Contains(userId, StringComparer.Ordinal))
+                return (ProposalChange.Refused, this);
+            if (ApprovedVoterIds.Contains(userId, StringComparer.Ordinal))
+                return (ProposalChange.Unchanged, this);
+            return (
+                ProposalChange.Changed,
+                new Open(
+                    Id,
+                    SourceGameVersion,
+                    RequesterId,
+                    Destination,
+                    RequiredVoterIds,
+                    [.. ApprovedVoterIds, userId],
+                    OpenedAt
+                )
+            );
+        }
+
+        public override (ProposalChange Change, RewindProposal Proposal) ConfirmRewind() =>
+            HasAllApprovals()
+                ? (
+                    ProposalChange.Changed,
+                    new Rewound(Id, SourceGameVersion, RequesterId, Destination, RequiredVoterIds, ApprovedVoterIds)
+                )
+                : (ProposalChange.Refused, this);
+
+        public override (ProposalChange Change, RewindProposal Proposal) Invalidate() =>
+            (
+                ProposalChange.Changed,
+                new Invalidated(Id, SourceGameVersion, RequesterId, Destination, RequiredVoterIds, ApprovedVoterIds)
+            );
     }
 
     public sealed class Rewound(
@@ -115,57 +162,13 @@ internal abstract class RewindProposal
         public override ProposalStatus Status => ProposalStatus.Invalidated;
     }
 
-    public (ProposalChange Change, RewindProposal Proposal) Answer(string userId, bool approve)
-    {
-        if (this is not Open open)
-            return (ProposalChange.Refused, this);
-        if (!approve && (userId == RequesterId || RequiredVoterIds.Contains(userId, StringComparer.Ordinal)))
-            return (
-                ProposalChange.Changed,
-                new Rejected(
-                    Id,
-                    SourceGameVersion,
-                    RequesterId,
-                    Destination,
-                    RequiredVoterIds,
-                    ApprovedVoterIds,
-                    userId
-                )
-            );
-        if (!RequiredVoterIds.Contains(userId, StringComparer.Ordinal))
-            return (ProposalChange.Refused, this);
-        if (ApprovedVoterIds.Contains(userId, StringComparer.Ordinal))
-            return (ProposalChange.Unchanged, this);
-        return (
-            ProposalChange.Changed,
-            new Open(
-                Id,
-                SourceGameVersion,
-                RequesterId,
-                Destination,
-                RequiredVoterIds,
-                [.. ApprovedVoterIds, userId],
-                open.OpenedAt
-            )
-        );
-    }
-
     public bool HasAllApprovals() => RequiredVoterIds.All(id => ApprovedVoterIds.Contains(id, StringComparer.Ordinal));
 
-    public (ProposalChange Change, RewindProposal Proposal) ConfirmRewind() =>
-        this is Open && HasAllApprovals()
-            ? (
-                ProposalChange.Changed,
-                new Rewound(Id, SourceGameVersion, RequesterId, Destination, RequiredVoterIds, ApprovedVoterIds)
-            )
-            : (ProposalChange.Refused, this);
+    public virtual (ProposalChange Change, RewindProposal Proposal) Answer(string userId, bool approve) =>
+        (ProposalChange.Refused, this);
 
-    public (ProposalChange Change, RewindProposal Proposal) Invalidate() =>
-        this is Open
-            ? (
-                ProposalChange.Changed,
-                new Invalidated(Id, SourceGameVersion, RequesterId, Destination, RequiredVoterIds, ApprovedVoterIds)
-            )
-            : (ProposalChange.Unchanged, this);
+    public virtual (ProposalChange Change, RewindProposal Proposal) ConfirmRewind() => (ProposalChange.Refused, this);
+
+    public virtual (ProposalChange Change, RewindProposal Proposal) Invalidate() => (ProposalChange.Unchanged, this);
 }
 #pragma warning restore MA0048

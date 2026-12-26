@@ -72,6 +72,29 @@ public class RewindProposalTests
     }
 
     [Fact]
+    public void TerminalProposals_Transitions_RefuseAnswersAndConfirmationAndKeepInvalidation()
+    {
+        var open = Create();
+        var approved = open.Answer("one", approve: true).Proposal.Answer("two", approve: true).Proposal;
+        RewindProposal[] terminal =
+        [
+            approved.ConfirmRewind().Proposal,
+            open.Answer("one", approve: false).Proposal,
+            open.Invalidate().Proposal,
+        ];
+
+        foreach (var proposal in terminal)
+        {
+            Assert.Equal(ProposalChange.Refused, proposal.Answer("one", approve: true).Change);
+            Assert.Equal(ProposalChange.Refused, proposal.Answer("requester", approve: false).Change);
+            Assert.Equal(ProposalChange.Refused, proposal.ConfirmRewind().Change);
+            var invalidation = proposal.Invalidate();
+            Assert.Equal(ProposalChange.Unchanged, invalidation.Change);
+            Assert.Same(proposal, invalidation.Proposal);
+        }
+    }
+
+    [Fact]
     public void CacheSerialization_ProposalCases_RoundTripTheirState()
     {
         var open = Create();
