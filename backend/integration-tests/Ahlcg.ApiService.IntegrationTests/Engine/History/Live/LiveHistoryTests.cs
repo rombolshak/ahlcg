@@ -30,6 +30,18 @@ public class LiveHistoryTests(AppFixture fixture)
         await run.Append(5, actor: "c");
 
         await run.Rewind(4);
+        Assert.True(await run.History.IsRewindCommitted(run.GameId, 5, 4, CreateState(5), destination));
+        Assert.False(await run.History.IsRewindCommitted(run.GameId, 5, 4, destination, destination));
+        await using (var altered = fixture.CreateDbContext())
+        {
+            await altered
+                .GameSteps.Where(s => s.GameId == run.GameId && s.Version == 6)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.RestoredVersion, 4));
+            Assert.False(await run.History.IsRewindCommitted(run.GameId, 5, 4, CreateState(5), destination));
+            await altered
+                .GameSteps.Where(s => s.GameId == run.GameId && s.Version == 6)
+                .ExecuteUpdateAsync(setters => setters.SetProperty(s => s.RestoredVersion, 2));
+        }
         await run.Append(7);
 
         await using var db = fixture.CreateDbContext();

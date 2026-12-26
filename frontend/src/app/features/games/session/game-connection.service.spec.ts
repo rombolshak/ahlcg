@@ -6,7 +6,10 @@ import { GAME_HUB_CONNECTION_FACTORY, GameConnectionService } from './game-conne
 
 const syncId = '00000000-0000-7000-8000-000000000001';
 const known = { syncId, version: 2, gameVersion: 1 };
-const snapshot = { envelope: { syncId, version: 2, engine: { gameVersion: 1, inviteCode: null, members: [], rewindTargets: {} }, game: {} }, actions: {} };
+const snapshot = {
+  envelope: { syncId, version: 2, engine: { gameVersion: 1, inviteCode: null, members: [], rewind: { targets: [], proposal: null } }, game: {} },
+  actions: {},
+};
 
 describe('GameConnectionService', () => {
   let service: GameConnectionService;
@@ -57,6 +60,32 @@ describe('GameConnectionService', () => {
   });
   it('should reject malformed wire values', async () => {
     invoke.mockResolvedValue({ ...snapshot, envelope: { ...snapshot.envelope, engine: { ...snapshot.envelope.engine, members: 'bad' } } });
+    await expect(firstValueFrom(service.getState(null))).rejects.toBeDefined();
+  });
+  it('should validate grouped rewind proposals in snapshots', async () => {
+    const rewind = {
+      targets: [{ checkpointId: 'undo', version: 1 }],
+      proposal: {
+        id: syncId,
+        sourceGameVersion: 2,
+        requesterId: 'one',
+        destination: { checkpointId: 'undo', version: 1 },
+        requiredVoterIds: ['two'],
+        approvedVoterIds: [],
+        status: 'pending',
+        rejectedByUserId: null,
+      },
+    };
+    const withProposal = { ...snapshot, envelope: { ...snapshot.envelope, engine: { ...snapshot.envelope.engine, rewind } } };
+    invoke.mockResolvedValue(withProposal);
+    expect(await firstValueFrom(service.getState(null))).toEqual(withProposal);
+    invoke.mockResolvedValue({
+      ...withProposal,
+      envelope: {
+        ...withProposal.envelope,
+        engine: { ...withProposal.envelope.engine, rewind: { ...rewind, proposal: { ...rewind.proposal, status: 'unknown' } } },
+      },
+    });
     await expect(firstValueFrom(service.getState(null))).rejects.toBeDefined();
   });
   it('should reject a capacity refusal', async () => {

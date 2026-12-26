@@ -19,6 +19,7 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
     MemberViewProjection<TState, TView> projection,
     GameSessions sessions,
     GameEnvelopeRecovery recovery,
+    RewindProposalObserver proposalObserver,
     ILogger<GameEnvelopeCoordinator<TConfiguration, TState, TView>> logger
 )
     where TState : ISchemaVersioned
@@ -86,15 +87,20 @@ internal sealed partial class GameEnvelopeCoordinator<TConfiguration, TState, TV
     public async Task<GameEnvelope<TState>> SaveAndPublish(
         Guid gameId,
         GameEnvelope<TState> before,
-        GameEnvelope<TState> after
+        GameEnvelope<TState> after,
+        bool requireCache = false
     )
     {
         var stamped = after with { Version = before.Version + 1 };
-        if (
-            await TryWriteEnvelope(gameId, stamped)
-            && recovery.TryGetPendingRebuild(gameId, out var generation)
-            && generation == stamped.SyncId
-        )
+        var written = await TryWriteEnvelope(gameId, stamped);
+        if (!written && requireCache)
+        {
+            recovery.Invalidate(gameId);
+            await RequestReset(gameId);
+            throw new InvalidOperationException("The game envelope could not be stored.");
+        }
+        proposalObserver.Observe(gameId, before.Engine.Proposal, stamped.Engine.Proposal);
+        if (written && recovery.TryGetPendingRebuild(gameId, out var generation) && generation == stamped.SyncId)
             recovery.Clear(gameId);
         try
         {
