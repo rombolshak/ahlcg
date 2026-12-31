@@ -58,6 +58,20 @@ internal sealed class MeteredGameHistory<TState>(
         CancellationToken ct = default
     ) => MeasureAsync("rewind", () => inner.Rewind(gameId, expectedVersion, targetVersion, ct), _ => OutcomeOk);
 
+    public Task<bool> IsRewindCommitted(
+        Guid gameId,
+        int expectedVersion,
+        int targetVersion,
+        TState source,
+        TState destination,
+        CancellationToken ct = default
+    ) =>
+        MeasureAsync(
+            "verify_rewind",
+            () => inner.IsRewindCommitted(gameId, expectedVersion, targetVersion, source, destination, ct),
+            _ => OutcomeOk
+        );
+
     public Task<RewindSummary> GetRewindSummary(Guid gameId, int version, CancellationToken ct = default) =>
         MeasureAsync("get_history_summary", () => inner.GetRewindSummary(gameId, version, ct), _ => OutcomeOk);
 

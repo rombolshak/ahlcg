@@ -40,7 +40,7 @@ const snapshot = (game: FixtureView, actions: MemberSnapshot['actions'] = {}, in
         { userId: 'user-2', isOnline: true },
         { userId: 'user-3', isOnline: false },
       ],
-      rewindTargets: {},
+      rewind: { targets: [], proposal: null },
     },
     game,
   },

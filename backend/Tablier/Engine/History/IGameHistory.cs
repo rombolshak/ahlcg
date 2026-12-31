@@ -41,6 +41,15 @@ internal interface IGameHistory<TState>
         CancellationToken ct = default
     );
 
+    Task<bool> IsRewindCommitted(
+        Guid gameId,
+        int expectedVersion,
+        int targetVersion,
+        TState source,
+        TState destination,
+        CancellationToken ct = default
+    );
+
     Task<RewindSummary> GetRewindSummary(Guid gameId, int version, CancellationToken ct = default);
 
     Task<IReadOnlySet<string>> GetActorsForRange(

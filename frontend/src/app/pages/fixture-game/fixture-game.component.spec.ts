@@ -67,7 +67,7 @@ describe('FixtureGameComponent', () => {
                   gameVersion: 1,
                   inviteCode: inviteCode(),
                   members: [{ userId: 'self', isOnline: true }, ...Object.keys(event.state.view.others).map(userId => ({ userId, isOnline: true }))],
-                  rewindTargets: {},
+                  rewind: { targets: [], proposal: null },
                 },
               },
               actions: event.state.actions,

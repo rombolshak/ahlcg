@@ -119,7 +119,15 @@ public static class TablierExtensions
                     provider.GetRequiredService<IOptions<JsonHubProtocolOptions>>()
                 );
             })
+            .AddScoped<RewindProposalObserver>()
             .AddScoped<GameEnvelopeCoordinator<TConfiguration, TState, TView>>()
+            .AddScoped(provider => new RewindExecution<TState>(
+                provider.GetRequiredService<GameRules<TConfiguration, TState, TView>>().Processor,
+                provider.GetRequiredService<IGameHistory<TState>>(),
+                provider.GetRequiredService<ApplicationDbContext>(),
+                provider.GetRequiredService<TimeProvider>(),
+                provider.GetRequiredService<TablierMetrics>()
+            ))
             .AddScoped<GameGameplay<TConfiguration, TState, TView>>()
             .AddScoped<GameMembership<TConfiguration, TState, TView>>()
             .AddScoped<IGameEngine, MeteredGameEngine<TConfiguration, TState, TView>>();

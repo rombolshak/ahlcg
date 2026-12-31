@@ -12,7 +12,7 @@ const snapshot = (version: number, items: string[] = []): MemberSnapshot => ({
   envelope: {
     syncId,
     version,
-    engine: { gameVersion: version, inviteCode: null, members: [{ userId: 'one', isOnline: true }], rewindTargets: {} },
+    engine: { gameVersion: version, inviteCode: null, members: [{ userId: 'one', isOnline: true }], rewind: { targets: [], proposal: null } },
     game: { items },
   },
   actions: { add: [{ op: 'add', path: '/items/-', value: 'x' }] },
@@ -82,6 +82,33 @@ describe('withGameSession', () => {
     expect(store.inviteCode()).toBeNull();
     expect(store.viewModel()?.items).toEqual([]);
     expect(getState).toHaveBeenLastCalledWith({ syncId, version: 1, gameVersion: 1 });
+  });
+  it('should accept a grouped rewind proposal patch without resynchronizing', () => {
+    sync();
+    emit(
+      change(2, {
+        enginePatch: [
+          {
+            op: 'replace',
+            path: '/rewind/proposal',
+            value: {
+              id: syncId,
+              sourceGameVersion: 1,
+              requesterId: 'one',
+              destination: { checkpointId: 'undo', version: 1 },
+              requiredVoterIds: [],
+              approvedVoterIds: [],
+              status: 'pending',
+              rejectedByUserId: null,
+            },
+          },
+        ],
+        gamePatch: [],
+        actions: null,
+      }),
+    );
+    expect(getState).toHaveBeenCalledOnce();
+    expect(store.viewModel()?.items).toEqual([]);
   });
   it('should keep the preview across an engine-only event and clear it on a game commit', () => {
     const answer = new Subject<number>();

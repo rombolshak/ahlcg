@@ -15,11 +15,22 @@ const operation = type({ op: "'add' | 'replace' | 'test'", path: 'string', value
   .or({ op: "'remove'", path: 'string' })
   .or({ op: "'move' | 'copy'", from: 'string', path: 'string' });
 const actions = type({ '[string]': operation.array() });
+const rewindTarget = type({ checkpointId: 'string', version: 'number.integer' });
+const rewindProposal = type({
+  id: 'string.uuid',
+  sourceGameVersion: 'number.integer',
+  requesterId: 'string',
+  destination: rewindTarget,
+  requiredVoterIds: 'string[]',
+  approvedVoterIds: 'string[]',
+  status: "'pending' | 'rewound' | 'rejected' | 'invalidated'",
+  rejectedByUserId: 'string | null',
+});
 export const engineState = type({
   gameVersion: 'number.integer',
   inviteCode: 'string | null',
   members: type({ userId: 'string | null', isOnline: 'boolean' }).array(),
-  rewindTargets: { '[string]': 'number.integer' },
+  rewind: { targets: rewindTarget.array(), proposal: rewindProposal.or('null') },
 });
 const memberState = type({ envelope: { syncId: 'string.uuid', version: 'number.integer', engine: engineState, game: 'unknown' }, actions }).or('null');
 const stateChange = type({

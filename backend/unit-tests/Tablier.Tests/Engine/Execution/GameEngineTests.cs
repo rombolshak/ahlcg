@@ -42,6 +42,67 @@ public class GameEngineTests
     private static readonly TestState OpenPair = new(Counter: 0, IsOpen: true, Members: Pair);
 
     [Fact]
+    public async Task RequestRewind_PendingProposal_RefusesBeforeReadingActors()
+    {
+        var run = CreateRun(loads: [OpenPair], appends: []);
+        var proposal = new RewindProposal.Open(
+            Guid.NewGuid(),
+            0,
+            Member,
+            new RewindDestination("turn", 1),
+            [Leaver],
+            [],
+            DateTimeOffset.UnixEpoch
+        );
+        var cached = new GameEnvelope<TestState>(
+            Guid.NewGuid(),
+            0,
+            new EngineState(0, InviteCode: null, [], RewindSummary.Empty, proposal),
+            OpenPair
+        );
+        run.Cache.Setup(c => c.Read(GameId, It.IsAny<CancellationToken>())).ReturnsAsync(cached);
+
+        Assert.False(await run.Engine.RequestRewind(Connection, "turn", Known));
+
+        run.History.Verify(
+            h => h.GetActorsForRange(It.IsAny<Guid>(), It.IsAny<int>(), It.IsAny<int>(), It.IsAny<CancellationToken>()),
+            Times.Never
+        );
+    }
+
+    [Fact]
+    public async Task AnswerRewind_CacheWriteFails_DoesNotAcknowledgeOrPublish()
+    {
+        var run = CreateRun(loads: [OpenPair], appends: []);
+        await run.AddGame(Member, Leaver);
+        var proposal = new RewindProposal.Open(
+            Guid.NewGuid(),
+            0,
+            Member,
+            new RewindDestination("turn", 1),
+            [Leaver],
+            [],
+            DateTimeOffset.UnixEpoch
+        );
+        var cached = new GameEnvelope<TestState>(
+            Guid.NewGuid(),
+            0,
+            new EngineState(0, InviteCode: null, [], RewindSummary.Empty, proposal),
+            OpenPair
+        );
+        run.Cache.Setup(c => c.Read(GameId, It.IsAny<CancellationToken>())).ReturnsAsync(cached);
+        run.Cache.Setup(c => c.Write(GameId, It.IsAny<GameEnvelope<TestState>>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("cache unavailable"));
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            run.Engine.AnswerRewind(Connection, proposal.Id, approve: false, Known)
+        );
+
+        run.Client.Verify(c => c.EnvelopeChanged(It.IsAny<EnvelopeDelta>()), Times.Never);
+        run.Client.Verify(c => c.ResetRequired(), Times.Once);
+    }
+
+    [Fact]
     public async Task Connect_UnknownMember_RefusesWithoutJoiningGroups()
     {
         var run = CreateRun(loads: [Open], appends: []);
@@ -1284,6 +1345,11 @@ public class GameEngineTests
             projection,
             sessions,
             recovery,
+            new RewindProposalObserver(
+                new TablierMetrics(meterFactory),
+                TimeProvider.System,
+                NullLogger<RewindProposalObserver>.Instance
+            ),
             NullLogger<GameEnvelopeCoordinator<TestConfiguration, TestState, TestView>>.Instance
         );
         var gameplay = new GameGameplay<TestConfiguration, TestState, TestView>(
@@ -1292,6 +1358,13 @@ public class GameEngineTests
             gate,
             envelopes,
             projection,
+            new RewindExecution<TestState>(
+                gameRules.Processor,
+                history,
+                db,
+                TimeProvider.System,
+                new TablierMetrics(meterFactory)
+            ),
             NullLogger<GameGameplay<TestConfiguration, TestState, TestView>>.Instance
         );
         var membership = new GameMembership<TestConfiguration, TestState, TestView>(

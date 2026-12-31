@@ -16,6 +16,12 @@ internal sealed class GameHub(IGameEngine engine, TimeProvider timeProvider) : H
     public Task<int> Execute(string action, KnownState knownState) =>
         engine.Execute(GetConnection(), action, knownState, Context.ConnectionAborted);
 
+    public Task<bool> RequestRewind(string checkpointId, KnownState knownState) =>
+        engine.RequestRewind(GetConnection(), checkpointId, knownState, Context.ConnectionAborted);
+
+    public Task<bool> AnswerRewind(Guid proposalId, bool approve, KnownState knownState) =>
+        engine.AnswerRewind(GetConnection(), proposalId, approve, knownState, Context.ConnectionAborted);
+
     public Task<IReadOnlyList<MemberDto>?> GetMembers() =>
         engine.GetMembers(GetConnection(), Context.ConnectionAborted);
 

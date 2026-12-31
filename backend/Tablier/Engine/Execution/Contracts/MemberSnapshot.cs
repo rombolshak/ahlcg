@@ -11,8 +11,23 @@ public sealed record EngineView(
     int GameVersion,
     string? InviteCode,
     IReadOnlyList<MemberSlot> Members,
-    IReadOnlyDictionary<string, int> RewindTargets
+    RewindView Rewind
 );
+
+public sealed record RewindTargetView(string CheckpointId, int Version);
+
+public sealed record RewindProposalView(
+    Guid Id,
+    int SourceGameVersion,
+    string RequesterId,
+    RewindTargetView Destination,
+    IReadOnlyList<string> RequiredVoterIds,
+    IReadOnlyList<string> ApprovedVoterIds,
+    string Status,
+    string? RejectedByUserId
+);
+
+public sealed record RewindView(IReadOnlyList<RewindTargetView> Targets, RewindProposalView? Proposal);
 
 public sealed record MemberEnvelope(Guid SyncId, int Version, EngineView Engine, JsonNode Game);
 
