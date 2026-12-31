@@ -86,7 +86,7 @@
     "@vitest/coverage-v8": "^5.1.2",
     "@vitest/eslint-plugin": "^1.6.29",
     "angular-eslint": "^22.9.0",
-    "chromatic": "^18.17.0",
+    "chromatic": "^19.0.3",
     "cspell": "^10.7.0",
     "daisyui": "^5.8.3",
     "dependency-cruiser": "^18.9.1",
